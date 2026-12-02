@@ -3,6 +3,7 @@ const router = express.Router();
 const db = require('../db'); // Points to your db.js pool
 const redisClient = require('../config/redis'); // Import our Redis client
 const { verifyToken, verifyRole } = require('../middleware/auth');
+const rateLimiter = require('../middleware/rateLimiter');
 
 // POST /api/shipments - Only dispatchers and admins can create shipments
 router.post('/shipments', verifyToken, verifyRole(['dispatcher', 'admin']), async (req, res) => {
@@ -121,7 +122,7 @@ router.get('/shipments', verifyToken, async (req, res) => {
 });
 
 // GET /api/shipments/:tracking_number - Retrieve a single shipment by tracking number (With Redis Cache-Aside)
-router.get('/shipments/:tracking_number', async (req, res) => {
+router.get('/shipments/:tracking_number',rateLimiter(20, 60), async (req, res) => {
     try {
         const { tracking_number } = req.params;
         const cacheKey = `shipment:tracking:${tracking_number}`;
