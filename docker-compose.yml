@@ -2,16 +2,19 @@ services:
   postgres:
     image: postgres:16-alpine
     container_name: swiftwake-postgres
+    env_file:
+      - ./backend/.env
     environment:
-      POSTGRES_USER: ${DB_USER:-swiftwake}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-swiftwake_pass}
-      POSTGRES_DB: ${DB_NAME:-swiftwake_db}
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: ${DB_NAME:-swiftwake}
     ports:
-      - "${DB_PORT:-5432}:5432"
+      - "5433:5432"
     volumes:
       - swiftwake_pg_data:/var/lib/postgresql/data
+      - ./infra/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-swiftwake} -d ${DB_NAME:-swiftwake_db}"]
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-postgres} -d ${DB_NAME:-swiftwake}"]
       interval: 5s
       timeout: 5s
       retries: 5

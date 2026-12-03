@@ -167,6 +167,8 @@ router.get('/shipments/:tracking_number',rateLimiter(20, 60), async (req, res) =
 });
 
 // POST /api/shipments/:shipment_id/scans - Log a new tracking audit checkpoint (Staff only with Cache Invalidation)
+const { publishScanEvent } = require('../services/scanStream');
+
 router.post('/shipments/:shipment_id/scans', verifyToken, verifyRole(['driver', 'dispatcher', 'admin']), async (req, res) => {
     try {
         const { shipment_id } = req.params;
@@ -208,6 +210,24 @@ router.post('/shipments/:shipment_id/scans', verifyToken, verifyRole(['driver', 
 
         // 4. Cache Invalidation: Clear old cached entry so future lookups get the fresh status immediately
         await redisClient.del(`shipment:tracking:${existingShipment.tracking_number}`);
+
+        // 5. Publish scan event to Redis Stream (non-blocking for the scan write itself)
+        try {
+            const createdScan = newScan.rows[0];
+            await publishScanEvent({
+                scan_id: createdScan.scan_id ?? '',
+                shipment_id,
+                tracking_number: existingShipment.tracking_number,
+                location_hub,
+                scan_status,
+                scanned_by,
+                occurred_at: createdScan.created_at
+                    ? new Date(createdScan.created_at).toISOString()
+                    : new Date().toISOString(),
+            });
+        } catch (streamError) {
+            console.error('Failed to publish scan event to Redis Stream:', streamError.message);
+        }
 
         return res.status(201).json({
             message: 'Scan event logged successfully',
