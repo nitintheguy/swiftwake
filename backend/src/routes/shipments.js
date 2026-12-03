@@ -246,4 +246,48 @@ router.post('/shipments/:shipment_id/scans', verifyToken, verifyRole(['driver', 
     }
 });
 
+// GET /api/shipments/:shipment_id/scans - Retrieve scan audit history for a shipment
+router.get('/shipments/:shipment_id/scans', verifyToken, async (req, res) => {
+  try {
+    const shipmentId = Number.parseInt(req.params.shipment_id, 10);
+    if (!Number.isInteger(shipmentId) || shipmentId <= 0) {
+      return res.status(400).json({ error: 'Invalid shipment_id parameter' });
+    }
+
+    const shipmentResult = await db.query(
+      'SELECT shipment_id, tracking_number, sender_id, current_status FROM shipments WHERE shipment_id = $1',
+      [shipmentId]
+    );
+
+    if (shipmentResult.rows.length === 0) {
+      return res.status(404).json({ error: 'Shipment not found' });
+    }
+
+    const shipment = shipmentResult.rows[0];
+    if (req.user.role === 'customer' && shipment.sender_id !== req.user.user_id) {
+      return res.status(403).json({ error: 'Forbidden: You do not have access to this shipment' });
+    }
+
+    const scansResult = await db.query(
+      `SELECT se.event_id, se.shipment_id, se.location_hub, se.scan_status, se.scanned_by, u.name AS scanned_by_name, se.timestamp
+       FROM scan_events se
+       LEFT JOIN users u ON se.scanned_by = u.user_id
+       WHERE se.shipment_id = $1
+       ORDER BY se.timestamp ASC, se.event_id ASC`,
+      [shipmentId]
+    );
+
+    return res.status(200).json({
+      shipment_id: shipment.shipment_id,
+      tracking_number: shipment.tracking_number,
+      current_status: shipment.current_status,
+      count: scansResult.rows.length,
+      scans: scansResult.rows,
+    });
+  } catch (error) {
+    console.error('Error fetching scan history:', error.message);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
 module.exports = router;
