@@ -28,7 +28,6 @@ CREATE TABLE scan_events (
     scanned_by INT REFERENCES users(user_id),
     timestamp TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
-
 -- Seed dispatcher user (password: supersecurepassword123)
 INSERT INTO users (name, email, password_hash, role)
 VALUES (
@@ -36,7 +35,8 @@ VALUES (
     'nitindispatch@swiftwake.com',
     '$2b$10$wpd6qnSWwUDmxEKJqAXhaEnBw.nEyM8jpR0C7VWDOBbXL1YYF/km0',
     'dispatcher'
-);
+)
+ON CONFLICT (email) DO NOTHING;
 
 -- Seed test shipment (shipment_id = 1)
 INSERT INTO shipments (tracking_number, sender_id, recipient_name, destination_address)
@@ -45,4 +45,5 @@ VALUES (
     1,
     'Test Recipient',
     'Delhi Main Hub'
-);
+)
+ON CONFLICT (tracking_number) DO NOTHING;

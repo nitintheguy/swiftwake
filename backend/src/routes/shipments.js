@@ -49,10 +49,14 @@ router.post('/shipments', verifyToken, verifyRole(['dispatcher', 'admin']), asyn
 // GET /api/shipments - Retrieve shipments with role scoping, status filtering, and pagination
 router.get('/shipments', verifyToken, async (req, res) => {
     try {
-        let { status, page = 1, limit = 10 } = req.query;
+        const { status } = req.query;
 
-        page = parseInt(page, 10);
-        limit = parseInt(limit, 10);
+        const parsedPage = Number.parseInt(req.query.page ?? '1', 10);
+        const parsedLimit = Number.parseInt(req.query.limit ?? '10', 10);
+
+        const page = Number.isInteger(parsedPage) && parsedPage > 0 ? parsedPage : 1;
+        const limit =
+            Number.isInteger(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 100) : 10;
         const offset = (page - 1) * limit;
 
         let conditions = [];
