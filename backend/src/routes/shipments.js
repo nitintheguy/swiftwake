@@ -293,5 +293,54 @@ router.get('/shipments/:shipment_id/scans', verifyToken, async (req, res) => {
     return res.status(500).json({ error: 'Internal server error' });
   }
 });
+// GET /api/shipments/:tracking_number/latest-scan - Read latest scan summary from worker cache (with DB fallback)
+router.get('/shipments/:tracking_number/latest-scan', verifyToken, async (req, res) => {
+  try {
+    const trackingNumber = String(req.params.tracking_number || '').trim().toUpperCase();
+    if (!trackingNumber) {
+      return res.status(400).json({ error: 'tracking_number is required' });
+    }
 
+    const shipmentResult = await db.query(
+      'SELECT shipment_id, tracking_number, sender_id, current_status, updated_at FROM shipments WHERE tracking_number = $1',
+      [trackingNumber]
+    );
+
+    if (shipmentResult.rows.length === 0) {
+      return res.status(404).json({ error: 'Shipment not found' });
+    }
+
+    const shipment = shipmentResult.rows[0];
+    if (req.user.role === 'customer' && shipment.sender_id !== req.user.user_id) {
+      return res.status(403).json({ error: 'Forbidden: You do not have access to this shipment' });
+    }
+
+    const summaryKey = `shipment:latest-scan:${trackingNumber}`;
+    const cachedSummary = await redisClient.get(summaryKey);
+
+    if (cachedSummary) {
+      return res.status(200).json({
+        source: 'redis-worker-summary',
+        latest_scan: JSON.parse(cachedSummary),
+      });
+    }
+
+    const latestDbScan = await db.query(
+      `SELECT event_id, shipment_id, location_hub, scan_status, timestamp AS occurred_at
+       FROM scan_events
+       WHERE shipment_id = $1
+       ORDER BY timestamp DESC, event_id DESC
+       LIMIT 1`,
+      [shipment.shipment_id]
+    );
+
+    return res.status(200).json({
+      source: 'postgres-fallback',
+      latest_scan: latestDbScan.rows[0] || null,
+    });
+  } catch (error) {
+    console.error('Error fetching latest scan summary:', error.message);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+});
 module.exports = router;
