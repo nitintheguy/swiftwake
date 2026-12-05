@@ -71,17 +71,7 @@ export default function Navbar({ onQuickTrack }) {
             setMobileOpen(false);
             navigate('/');
           },
-        },
-        {
-          title: 'Sample Tracking: SWIFT-1001',
-          subtitle: 'Quick demo lookup',
-          onSelect: () => triggerQuickTrack('SWIFT-1001'),
-        },
-        {
-          title: 'Sample Tracking: SWIFT-1002',
-          subtitle: 'Quick demo lookup',
-          onSelect: () => triggerQuickTrack('SWIFT-1002'),
-        },
+        }
       ],
     },
     {
@@ -253,7 +243,7 @@ export default function Navbar({ onQuickTrack }) {
               to="/login"
               className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-emerald-700"
             >
-              Sign In
+              Sign In/Login
             </Link>
           )}
 
