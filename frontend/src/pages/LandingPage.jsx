@@ -1,14 +1,18 @@
-import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   Search,
   Activity,
   ShieldCheck,
   MapPin,
+  Package,
+  Zap,
+  Truck,
   PackageCheck,
   ScanLine,
-  Truck,
   ArrowRight,
+  Calculator,
+  Check,
 } from 'lucide-react';
 import { apiRequest } from '../api/client';
 import { useAuth } from '../context/AuthContext';
@@ -36,6 +40,39 @@ const FEATURES = [
     title: 'Role-Scoped Operations',
     description:
       'Customers get instant read-only tracking while dispatchers and drivers access dedicated controls for manifest creation and scans.',
+  },
+];
+
+const SERVICE_TIERS = [
+  {
+    id: 'standard',
+    icon: Package,
+    name: 'Standard Parcel',
+    eta: '2 - 4 business days',
+    baseRate: 120,
+    perKgRate: 28,
+    summary: 'Reliable box shipping with pickup confirmation and regional hub scan updates.',
+    perks: ['Up to 30 kg per box', 'Hub-to-door scan log', 'Standard transit coverage'],
+  },
+  {
+    id: 'express',
+    icon: Zap,
+    name: 'Express Overnight',
+    eta: 'Next-day priority',
+    baseRate: 240,
+    perKgRate: 48,
+    summary: 'Fast-tracked sorting and priority linehaul for time-sensitive boxes.',
+    perks: ['Priority hub dispatch', 'Real-time milestone alerts', 'Dedicated route handling'],
+  },
+  {
+    id: 'freight',
+    icon: Truck,
+    name: 'Bulk & Freight',
+    eta: '3 - 6 business days',
+    baseRate: 450,
+    perKgRate: 22,
+    summary: 'Built for multi-box dispatches, heavy cartons, and commercial restocks.',
+    perks: ['Heavy & multi-box loads', 'Consolidated manifest support', 'Volume per-kg pricing'],
   },
 ];
 
@@ -69,8 +106,41 @@ export default function LandingPage() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
+  const [selectedService, setSelectedService] = useState('standard');
+  const [origin, setOrigin] = useState('');
+  const [destination, setDestination] = useState('');
+  const [weightKg, setWeightKg] = useState('5');
+
   const { isAuthenticated } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+
+  useEffect(() => {
+    function handleSelectService(e) {
+      if (e.detail && SERVICE_TIERS.some((tier) => tier.id === e.detail)) {
+        setSelectedService(e.detail);
+      }
+    }
+
+    window.addEventListener('swiftwake:select-service', handleSelectService);
+    return () => window.removeEventListener('swiftwake:select-service', handleSelectService);
+  }, []);
+
+  useEffect(() => {
+    const state = location.state;
+    if (!state) return;
+
+    if (state.serviceTier && SERVICE_TIERS.some((tier) => tier.id === state.serviceTier)) {
+      setSelectedService(state.serviceTier);
+    }
+
+    if (state.scrollTo) {
+      const target = document.getElementById(state.scrollTo);
+      if (target) {
+        target.scrollIntoView({ behavior: 'smooth' });
+      }
+    }
+  }, [location.state]);
 
   async function lookupShipment(code) {
     const cleaned = code.trim().toUpperCase();
@@ -93,6 +163,26 @@ export default function LandingPage() {
   function handleTrack(e) {
     e.preventDefault();
     lookupShipment(trackingCode);
+  }
+
+  const activeTier =
+    SERVICE_TIERS.find((tier) => tier.id === selectedService) || SERVICE_TIERS[0];
+  const parsedWeight = Math.max(0.5, Number.parseFloat(weightKg) || 0);
+  const estimatedFare = Math.round(activeTier.baseRate + parsedWeight * activeTier.perKgRate);
+
+  function handleBookShipment(e) {
+    e.preventDefault();
+    const draft = {
+      consoleSection: 'create',
+      draftShipment: {
+        service_type: activeTier.id,
+        origin: origin.trim(),
+        destination: destination.trim(),
+        weight_kg: parsedWeight,
+        estimated_fare: estimatedFare,
+      },
+    };
+    navigate(isAuthenticated ? '/dashboard' : '/login', { state: draft });
   }
 
   return (
@@ -173,7 +263,7 @@ export default function LandingPage() {
       <section className="border-y border-slate-200 bg-white">
         <div className="mx-auto grid max-w-6xl grid-cols-2 gap-6 px-4 py-8 sm:px-6 md:grid-cols-4">
           <div>
-            <p className="text-2xl font-bold tracking-tight text-slate-900">&lt; 100ms</p>
+            <p className="text-2xl font-bold tracking-tight text-slate-900">less than 100ms</p>
             <p className="mt-1 text-xs font-medium text-slate-500">Stream event ingestion</p>
           </div>
           <div>
@@ -221,8 +311,149 @@ export default function LandingPage() {
         </div>
       </section>
 
+      {/* Shipping Services & Quick Rate Estimator */}
+      <section id="services" className="border-t border-slate-200 bg-white py-16 lg:py-20">
+        <div className="mx-auto max-w-6xl px-4 sm:px-6">
+          <div className="max-w-2xl">
+            <p className="text-xs font-semibold uppercase tracking-wider text-emerald-600">
+              Shipping Services
+            </p>
+            <h2 className="mt-2 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
+              Ship a box with clear rates and live hub scans.
+            </h2>
+            <p className="mt-3 text-sm leading-relaxed text-slate-600">
+              Choose a service tier for your parcel or estimate a quick dispatch quote before signing in.
+            </p>
+          </div>
+
+          <div className="mt-10 grid gap-6 md:grid-cols-3">
+            {SERVICE_TIERS.map((tier) => {
+              const Icon = tier.icon;
+              const isSelected = tier.id === selectedService;
+              return (
+                <button
+                  key={tier.id}
+                  type="button"
+                  onClick={() => setSelectedService(tier.id)}
+                  className={`flex flex-col rounded-xl border p-6 text-left transition ${
+                    isSelected
+                      ? 'border-emerald-600 bg-emerald-50/30 ring-1 ring-emerald-600'
+                      : 'border-slate-200 bg-[#f8fafc] hover:border-slate-300'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600">
+                      <Icon className="h-5 w-5" />
+                    </div>
+                    <span className="rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600">
+                      {tier.eta}
+                    </span>
+                  </div>
+
+                  <h3 className="mt-4 text-base font-semibold text-slate-900">{tier.name}</h3>
+                  <p className="mt-1.5 text-sm leading-relaxed text-slate-600">{tier.summary}</p>
+
+                  <p className="mt-4 font-mono text-xs text-slate-500">
+                    Base &#8377;{tier.baseRate} + &#8377;{tier.perKgRate}/kg
+                  </p>
+
+                  <ul className="mt-4 space-y-2 border-t border-slate-200/80 pt-4 text-xs text-slate-600">
+                    {tier.perks.map((perk) => (
+                      <li key={perk} className="flex items-center gap-2">
+                        <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                        <span>{perk}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Quick Box Rate & Dispatch Form */}
+          <form
+            onSubmit={handleBookShipment}
+            className="mt-8 rounded-2xl border border-slate-200 bg-[#f8fafc] p-6"
+          >
+            <div className="flex flex-col justify-between gap-4 border-b border-slate-200 pb-4 sm:flex-row sm:items-center">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600">
+                  <Calculator className="h-4 w-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    Quick Box Estimate &mdash; {activeTier.name}
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Estimated transit: {activeTier.eta}
+                  </p>
+                </div>
+              </div>
+
+              <div className="text-left sm:text-right">
+                <p className="text-xs text-slate-500">Estimated Rate</p>
+                <p className="text-xl font-bold tracking-tight text-slate-900">
+                  &#8377;{estimatedFare}
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-5 grid gap-4 sm:grid-cols-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700">Origin Hub / City</label>
+                <input
+                  type="text"
+                  value={origin}
+                  onChange={(e) => setOrigin(e.target.value)}
+                  placeholder="e.g. Lucknow Hub"
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-300 outline-none transition focus:border-emerald-600"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  Destination Hub / City
+                </label>
+                <input
+                  type="text"
+                  value={destination}
+                  onChange={(e) => setDestination(e.target.value)}
+                  placeholder="e.g. Delhi NCR Hub"
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-300 outline-none transition focus:border-emerald-600"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700">Box Weight (kg)</label>
+                <input
+                  type="number"
+                  min="0.5"
+                  step="0.5"
+                  value={weightKg}
+                  onChange={(e) => setWeightKg(e.target.value)}
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm text-slate-900 outline-none transition focus:border-emerald-600"
+                />
+              </div>
+            </div>
+
+            <div className="mt-5 flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
+              <p className="text-xs text-slate-500">
+                Carries your selected tier and route details into the shipment creation view.
+              </p>
+              <button
+                type="submit"
+                className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-700"
+              >
+                <span>{isAuthenticated ? 'Continue to Create Shipment' : 'Sign In to Ship Box'}</span>
+                <ArrowRight className="h-4 w-4" />
+              </button>
+            </div>
+          </form>
+        </div>
+      </section>
+
       {/* How It Works */}
-      <section id="workflow" className="border-t border-slate-200 bg-white py-16 lg:py-20">
+      <section id="workflow" className="border-t border-slate-200 bg-[#f8fafc] py-16 lg:py-20">
         <div className="mx-auto max-w-6xl px-4 sm:px-6">
           <div className="max-w-2xl">
             <p className="text-xs font-semibold uppercase tracking-wider text-emerald-600">
@@ -237,7 +468,7 @@ export default function LandingPage() {
             {WORKFLOW_STEPS.map(({ step, icon: Icon, title, description }) => (
               <div
                 key={step}
-                className="relative rounded-xl border border-slate-200 bg-[#f8fafc] p-6"
+                className="relative rounded-xl border border-slate-200 bg-white p-6"
               >
                 <div className="flex items-center justify-between">
                   <span className="font-mono text-xs font-semibold text-emerald-600">
@@ -285,6 +516,9 @@ export default function LandingPage() {
           <div className="flex items-center gap-6">
             <a href="#features" className="transition hover:text-slate-900">
               Capabilities
+            </a>
+            <a href="#services" className="transition hover:text-slate-900">
+              Services
             </a>
             <a href="#workflow" className="transition hover:text-slate-900">
               Workflow

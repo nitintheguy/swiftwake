@@ -48,6 +48,24 @@ export default function Navbar({ onQuickTrack }) {
     navigate('/', { state: { quickTrack: trackingNumber } });
   }
 
+  function goToSection(sectionId, serviceTier = null) {
+    setOpenMenu(null);
+    setMobileOpen(false);
+
+    if (location.pathname === '/') {
+      const el = document.getElementById(sectionId);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth' });
+      }
+      if (serviceTier) {
+        window.dispatchEvent(new CustomEvent('swiftwake:select-service', { detail: serviceTier }));
+      }
+      return;
+    }
+
+    navigate('/', { state: { scrollTo: sectionId, serviceTier } });
+  }
+
   function goToConsole(section = null) {
     setOpenMenu(null);
     setMobileOpen(false);
@@ -71,7 +89,33 @@ export default function Navbar({ onQuickTrack }) {
             setMobileOpen(false);
             navigate('/');
           },
-        }
+        },
+      ],
+    },
+    {
+      id: 'services',
+      label: 'Services',
+      items: [
+        {
+          title: 'Ship a Box (Standard)',
+          subtitle: 'Door-to-door parcel delivery with hub scans',
+          onSelect: () => goToSection('services', 'standard'),
+        },
+        {
+          title: 'Express Overnight',
+          subtitle: 'Next-day priority dispatch for urgent boxes',
+          onSelect: () => goToSection('services', 'express'),
+        },
+        {
+          title: 'Bulk & Freight',
+          subtitle: 'Multi-box commercial and pallet shipments',
+          onSelect: () => goToSection('services', 'freight'),
+        },
+        {
+          title: 'Shipping Rate Calculator',
+          subtitle: 'Estimate cost & delivery window by weight',
+          onSelect: () => goToSection('services'),
+        },
       ],
     },
     {
