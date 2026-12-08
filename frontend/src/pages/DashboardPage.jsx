@@ -239,7 +239,7 @@ export default function DashboardPage() {
               Operations Console
             </h1>
             <p className="mt-1 text-sm text-slate-600">
-              Monitor shipments, log hub scans, and inspect Redis worker summaries.
+              Monitor shipments, record checkpoint scans, and view delivery progress.
             </p>
           </div>
 
@@ -329,7 +329,7 @@ export default function DashboardPage() {
           </section>
         )}
 
-        <div className="grid gap-6 lg:grid-cols-12">
+        <div className="grid items-start gap-6 lg:grid-cols-12">
           <section
             ref={listSectionRef}
             className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-6"
