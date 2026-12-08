@@ -1,4 +1,5 @@
 const express = require('express');
+const crypto = require('crypto');
 const router = express.Router();
 const db = require('../db');
 const redisClient = require('../config/redis');
@@ -6,38 +7,96 @@ const { verifyToken, verifyRole } = require('../middleware/auth');
 const rateLimiter = require('../middleware/rateLimiter');
 const { publishScanEvent } = require('../services/scanStream');
 
-// POST /api/shipments - Only dispatchers and admins can create shipments
-router.post('/shipments', verifyToken, verifyRole(['dispatcher', 'admin']), async (req, res) => {
+function generateWaybill() {
+  return `SWIFT-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+}
+
+// POST /api/shipments - Customers can book their own shipments; staff can book for any sender_id
+router.post('/shipments', verifyToken, async (req, res) => {
   try {
-    const trackingNumber =
+    const isStaff = ['dispatcher', 'admin'].includes(req.user.role);
+
+    const rawTracking =
       typeof req.body.tracking_number === 'string'
         ? req.body.tracking_number.trim().toUpperCase()
         : '';
-    const senderId = Number.parseInt(req.body.sender_id, 10);
+    const trackingNumber = rawTracking || generateWaybill();
+
+    const senderId = isStaff
+      ? Number.parseInt(req.body.sender_id, 10) || req.user.user_id
+      : req.user.user_id;
+
     const recipientName =
       typeof req.body.recipient_name === 'string' ? req.body.recipient_name.trim() : '';
+    const originAddress =
+      typeof req.body.origin_address === 'string' ? req.body.origin_address.trim() : '';
     const destinationAddress =
       typeof req.body.destination_address === 'string'
         ? req.body.destination_address.trim()
         : '';
 
-    if (!trackingNumber || !Number.isInteger(senderId) || senderId <= 0 || !recipientName || !destinationAddress) {
+    const serviceTier =
+      typeof req.body.service_tier === 'string' && req.body.service_tier.trim()
+        ? req.body.service_tier.trim()
+        : 'Standard Parcel';
+    const packageType =
+      typeof req.body.package_type === 'string' && req.body.package_type.trim()
+        ? req.body.package_type.trim()
+        : 'Standard Box';
+
+    const weightKg = Math.max(0.1, Number.parseFloat(req.body.weight_kg) || 1);
+    const dimensionsCm =
+      typeof req.body.dimensions_cm === 'string' ? req.body.dimensions_cm.trim() : '';
+    const declaredValue = Math.max(0, Number.parseFloat(req.body.declared_value) || 0);
+    const estimatedCost = Math.max(0, Number.parseFloat(req.body.estimated_cost) || 0);
+    const parcelNotes =
+      typeof req.body.parcel_notes === 'string' ? req.body.parcel_notes.trim() : '';
+
+    if (!recipientName || !destinationAddress) {
       return res.status(400).json({
-        error: 'Missing or invalid required fields: tracking_number, sender_id, recipient_name, destination_address',
+        error: 'Recipient name and destination address are required.',
       });
     }
 
     const query = `
-      INSERT INTO shipments (tracking_number, sender_id, recipient_name, destination_address, current_status)
-      VALUES ($1, $2, $3, $4, 'Order Created')
+      INSERT INTO shipments (
+        tracking_number,
+        sender_id,
+        recipient_name,
+        origin_address,
+        destination_address,
+        service_tier,
+        package_type,
+        weight_kg,
+        dimensions_cm,
+        declared_value,
+        estimated_cost,
+        parcel_notes,
+        current_status
+      )
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'Order Created')
       RETURNING *;
     `;
 
-    const values = [trackingNumber, senderId, recipientName, destinationAddress];
+    const values = [
+      trackingNumber,
+      senderId,
+      recipientName,
+      originAddress || null,
+      destinationAddress,
+      serviceTier,
+      packageType,
+      weightKg,
+      dimensionsCm || null,
+      declaredValue,
+      estimatedCost,
+      parcelNotes || null,
+    ];
+
     const newShipment = await db.query(query, values);
 
     return res.status(201).json({
-      message: 'Shipment created successfully',
+      message: 'Shipment booked successfully',
       shipment: newShipment.rows[0],
     });
   } catch (error) {
@@ -154,8 +213,10 @@ router.get('/shipments/:tracking_number', rateLimiter(20, 60), async (req, res) 
 
     console.log(`[Cache Miss] Fetching tracking number ${trackingNumber} from PostgreSQL`);
     const query = `
-      SELECT s.shipment_id, s.tracking_number, s.recipient_name, s.destination_address,
-             s.current_status, s.created_at, s.updated_at, u.name AS sender_name
+      SELECT s.shipment_id, s.tracking_number, s.recipient_name, s.origin_address,
+             s.destination_address, s.service_tier, s.package_type, s.weight_kg,
+             s.dimensions_cm, s.estimated_cost, s.current_status, s.created_at,
+             s.updated_at, u.name AS sender_name
       FROM shipments s
       JOIN users u ON s.sender_id = u.user_id
       WHERE s.tracking_number = $1;

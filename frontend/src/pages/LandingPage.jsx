@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   Search,
@@ -21,6 +21,16 @@ import HeroAnimation from '../components/HeroAnimation';
 import TrackingCard from '../components/TrackingCard';
 
 const SAMPLE_CODES = ['SWIFT-1001', 'SWIFT-1002', 'SWIFT-1003'];
+const DRAFT_STORAGE_KEY = 'swiftwake_draft_shipment';
+
+const PACKAGE_TYPES = [
+  'Apparel & Clothes',
+  'Standard Box',
+  'Electronics & Gadgets',
+  'Documents & Legal',
+  'Home & Kitchen',
+  'Fragile / Glassware',
+];
 
 const FEATURES = [
   {
@@ -39,7 +49,7 @@ const FEATURES = [
     icon: ShieldCheck,
     title: 'Role-Scoped Operations',
     description:
-      'Customers get instant read-only tracking while dispatchers and drivers access dedicated controls for manifest creation and scans.',
+      'Customers get instant self-booking and tracking while dispatchers and drivers access dedicated controls for manifest creation and scans.',
   },
 ];
 
@@ -82,7 +92,7 @@ const WORKFLOW_STEPS = [
     icon: PackageCheck,
     title: 'Manifest & Dispatch',
     description:
-      'Dispatchers register shipments with origin, destination, and a unique SWIFT tracking reference.',
+      'Senders and dispatchers book consignments with parcel dimensions, weight, and a unique SWIFT waybill.',
   },
   {
     step: '02',
@@ -107,9 +117,14 @@ export default function LandingPage() {
   const [loading, setLoading] = useState(false);
 
   const [selectedService, setSelectedService] = useState('standard');
+  const [packageType, setPackageType] = useState('Apparel & Clothes');
   const [origin, setOrigin] = useState('');
   const [destination, setDestination] = useState('');
   const [weightKg, setWeightKg] = useState('5');
+  const [lengthCm, setLengthCm] = useState('30');
+  const [widthCm, setWidthCm] = useState('25');
+  const [heightCm, setHeightCm] = useState('15');
+  const [parcelNotes, setParcelNotes] = useState('');
 
   const { isAuthenticated } = useAuth();
   const navigate = useNavigate();
@@ -167,22 +182,57 @@ export default function LandingPage() {
 
   const activeTier =
     SERVICE_TIERS.find((tier) => tier.id === selectedService) || SERVICE_TIERS[0];
-  const parsedWeight = Math.max(0.5, Number.parseFloat(weightKg) || 0);
-  const estimatedFare = Math.round(activeTier.baseRate + parsedWeight * activeTier.perKgRate);
+
+  const quoteSummary = useMemo(() => {
+    const deadWeight = Math.max(0.5, Number.parseFloat(weightKg) || 0.5);
+    const l = Math.max(0, Number.parseFloat(lengthCm) || 0);
+    const w = Math.max(0, Number.parseFloat(widthCm) || 0);
+    const h = Math.max(0, Number.parseFloat(heightCm) || 0);
+    const volumetricWeight = l > 0 && w > 0 && h > 0 ? Number(((l * w * h) / 5000).toFixed(2)) : 0;
+    const chargeableWeight = Number(Math.max(deadWeight, volumetricWeight).toFixed(2));
+    const estimatedFare = Math.round(activeTier.baseRate + chargeableWeight * activeTier.perKgRate);
+
+    return {
+      deadWeight,
+      volumetricWeight,
+      chargeableWeight,
+      estimatedFare,
+    };
+  }, [weightKg, lengthCm, widthCm, heightCm, activeTier]);
 
   function handleBookShipment(e) {
     e.preventDefault();
-    const draft = {
-      consoleSection: 'create',
-      draftShipment: {
-        service_type: activeTier.id,
-        origin: origin.trim(),
-        destination: destination.trim(),
-        weight_kg: parsedWeight,
-        estimated_fare: estimatedFare,
-      },
+    const dimensionsString =
+      lengthCm && widthCm && heightCm ? `${lengthCm} x ${widthCm} x ${heightCm} cm` : '';
+
+    const draftPayload = {
+      service_type: activeTier.id,
+      tier: activeTier.name,
+      package_type: packageType,
+      origin: origin.trim(),
+      destination: destination.trim(),
+      weight_kg: quoteSummary.chargeableWeight,
+      weight: quoteSummary.chargeableWeight,
+      length_cm: lengthCm,
+      width_cm: widthCm,
+      height_cm: heightCm,
+      dimensions_cm: dimensionsString,
+      parcel_notes: parcelNotes.trim(),
+      estimated_fare: quoteSummary.estimatedFare,
     };
-    navigate(isAuthenticated ? '/dashboard' : '/login', { state: draft });
+
+    try {
+      sessionStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(draftPayload));
+    } catch {
+      // Ignore storage errors
+    }
+
+    navigate(isAuthenticated ? '/dashboard' : '/login', {
+      state: {
+        consoleSection: 'create',
+        draftShipment: draftPayload,
+      },
+    });
   }
 
   return (
@@ -198,8 +248,8 @@ export default function LandingPage() {
             </h1>
 
             <p className="mt-4 max-w-xl text-base leading-relaxed text-slate-600">
-              Look up any shipment by tracking number for its latest status, or sign in to manage
-              dispatches and record hub scans.
+              Look up any shipment by tracking number for its latest status, or sign in to book
+              parcels, manage dispatches, and record hub scans.
             </p>
 
             <form onSubmit={handleTrack} className="mt-7 flex flex-col gap-3 sm:flex-row">
@@ -210,7 +260,7 @@ export default function LandingPage() {
                   value={trackingCode}
                   onChange={(e) => setTrackingCode(e.target.value)}
                   placeholder="Enter tracking number (e.g. SWIFT-1001)"
-                  className="w-full rounded-lg border border-slate-300 bg-white py-3 pl-10 pr-4 font-mono text-sm text-slate-900 placeholder:font-sans placeholder:text-slate-300 outline-none transition focus:border-emerald-600"
+                  className="w-full rounded-lg border border-slate-300 bg-white py-3 pl-10 pr-4 font-mono text-sm text-slate-900 placeholder:font-sans placeholder:text-slate-400 outline-none transition focus:border-emerald-600"
                 />
               </div>
 
@@ -322,7 +372,7 @@ export default function LandingPage() {
               Ship a box with clear rates and live hub scans.
             </h2>
             <p className="mt-3 text-sm leading-relaxed text-slate-600">
-              Choose a service tier for your parcel or estimate a quick dispatch quote before signing in.
+              Choose a service tier, specify what is inside and your box dimensions, and carry the full draft into booking.
             </p>
           </div>
 
@@ -370,7 +420,7 @@ export default function LandingPage() {
             })}
           </div>
 
-          {/* Quick Box Rate & Dispatch Form */}
+          {/* Quick Box Rate & Parcel Details Form */}
           <form
             onSubmit={handleBookShipment}
             className="mt-8 rounded-2xl border border-slate-200 bg-[#f8fafc] p-6"
@@ -382,10 +432,11 @@ export default function LandingPage() {
                 </div>
                 <div>
                   <h3 className="text-sm font-semibold text-slate-900">
-                    Quick Box Estimate &mdash; {activeTier.name}
+                    Parcel Quote &amp; Dimensions &mdash; {activeTier.name}
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Estimated transit: {activeTier.eta}
+                    Estimated transit: {activeTier.eta} &bull; Chargeable:{' '}
+                    <strong className="text-slate-700">{quoteSummary.chargeableWeight} kg</strong>
                   </p>
                 </div>
               </div>
@@ -393,12 +444,12 @@ export default function LandingPage() {
               <div className="text-left sm:text-right">
                 <p className="text-xs text-slate-500">Estimated Rate</p>
                 <p className="text-xl font-bold tracking-tight text-slate-900">
-                  &#8377;{estimatedFare}
+                  &#8377;{quoteSummary.estimatedFare}
                 </p>
               </div>
             </div>
 
-            <div className="mt-5 grid gap-4 sm:grid-cols-3">
+            <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <div>
                 <label className="block text-xs font-medium text-slate-700">Origin Hub / City</label>
                 <input
@@ -406,7 +457,7 @@ export default function LandingPage() {
                   value={origin}
                   onChange={(e) => setOrigin(e.target.value)}
                   placeholder="e.g. Lucknow Hub"
-                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-300 outline-none transition focus:border-emerald-600"
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-emerald-600"
                 />
               </div>
 
@@ -419,12 +470,29 @@ export default function LandingPage() {
                   value={destination}
                   onChange={(e) => setDestination(e.target.value)}
                   placeholder="e.g. Delhi NCR Hub"
-                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-300 outline-none transition focus:border-emerald-600"
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-emerald-600"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-700">Box Weight (kg)</label>
+                <label className="block text-xs font-medium text-slate-700">
+                  Package Contents
+                </label>
+                <select
+                  value={packageType}
+                  onChange={(e) => setPackageType(e.target.value)}
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 outline-none transition focus:border-emerald-600"
+                >
+                  {PACKAGE_TYPES.map((item) => (
+                    <option key={item} value={item}>
+                      {item}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700">Dead Weight (kg)</label>
                 <input
                   type="number"
                   min="0.5"
@@ -436,9 +504,58 @@ export default function LandingPage() {
               </div>
             </div>
 
+            <div className="mt-4 grid gap-4 sm:grid-cols-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700">Length (cm)</label>
+                <input
+                  type="number"
+                  min="1"
+                  value={lengthCm}
+                  onChange={(e) => setLengthCm(e.target.value)}
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 font-mono text-sm text-slate-900 outline-none transition focus:border-emerald-600"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700">Width (cm)</label>
+                <input
+                  type="number"
+                  min="1"
+                  value={widthCm}
+                  onChange={(e) => setWidthCm(e.target.value)}
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 font-mono text-sm text-slate-900 outline-none transition focus:border-emerald-600"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700">Height (cm)</label>
+                <input
+                  type="number"
+                  min="1"
+                  value={heightCm}
+                  onChange={(e) => setHeightCm(e.target.value)}
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 font-mono text-sm text-slate-900 outline-none transition focus:border-emerald-600"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  Item / Handling Notes
+                </label>
+                <input
+                  type="text"
+                  value={parcelNotes}
+                  onChange={(e) => setParcelNotes(e.target.value)}
+                  placeholder="e.g. Clothes, corrugated box"
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-emerald-600"
+                />
+              </div>
+            </div>
+
             <div className="mt-5 flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
               <p className="text-xs text-slate-500">
-                Carries your selected tier and route details into the shipment creation view.
+                Volumetric weight: <strong className="text-slate-700">{quoteSummary.volumetricWeight} kg</strong>{' '}
+                &bull; Preserves contents, dimensions, route, and tier into booking.
               </p>
               <button
                 type="submit"
@@ -492,7 +609,7 @@ export default function LandingPage() {
               Managing dispatches or hub scans?
             </h2>
             <p className="mt-1.5 max-w-xl text-sm text-slate-600">
-              Sign in to the Swiftwake operations dashboard to create shipments, assign routes, and
+              Sign in to the Swiftwake operations dashboard to book parcels, assign routes, and
               log live checkpoint updates.
             </p>
           </div>
