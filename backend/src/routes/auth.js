@@ -69,7 +69,154 @@ function signToken(user) {
   );
 }
 
-// POST /api/auth/register
+// POST /api/auth/register-otp (Step 1: validate, store pending signup + OTP in Redis, send email)
+router.post('/register-otp', async (req, res) => {
+  try {
+    if (!redis) {
+      return res.status(500).json({ error: 'Redis client is not configured' });
+    }
+
+    const name = typeof req.body.name === 'string' ? req.body.name.trim() : '';
+    const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const phoneRaw = typeof req.body.phone_number === 'string' ? req.body.phone_number.trim() : '';
+    const phoneNormalized = phoneRaw ? normalizeIdentifier(phoneRaw) : null;
+    const password = typeof req.body.password === 'string' ? req.body.password : '';
+
+    if (!name || !email || !password) {
+      return res.status(400).json({ error: 'Missing required fields: name, email, password' });
+    }
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ error: 'Please enter a valid email address.' });
+    }
+
+    if (password.length < 6) {
+      return res.status(400).json({ error: 'Password must be at least 6 characters' });
+    }
+
+    const existing = await db.query(
+      `SELECT user_id FROM users
+       WHERE LOWER(email) = LOWER($1) OR ($2::varchar IS NOT NULL AND phone_number = $2)`,
+      [email, phoneNormalized]
+    );
+    if (existing.rows.length > 0) {
+      return res.status(409).json({ error: 'Email or phone number is already registered.' });
+    }
+
+    const cooldownKey = `otp:cooldown:register:${email}`;
+    const inCooldown = await redis.get(cooldownKey);
+    if (inCooldown) {
+      return res.status(429).json({ error: 'Please wait 60 seconds before requesting another OTP.' });
+    }
+
+    const otp = String(crypto.randomInt(100000, 999999));
+    const password_hash = await bcrypt.hash(password, 10);
+    const pendingKey = `otp:register:${email}`;
+
+    await redis.set(
+      pendingKey,
+      JSON.stringify({
+        name,
+        email,
+        phone_number: phoneNormalized || null,
+        password_hash,
+        role: 'customer',
+        hash: hashOtp(otp),
+        attempts: 0,
+      }),
+      'EX',
+      OTP_TTL_SECONDS
+    );
+    await redis.set(cooldownKey, '1', 'EX', COOLDOWN_SECONDS);
+
+    await sendOtpEmail(email, otp, 'register');
+
+    return res.status(200).json({
+      message: `Verification code sent to ${email}.`,
+      maskedEmail: maskEmail(email),
+    });
+  } catch (error) {
+    console.error('Register OTP error:', error.message);
+    return res.status(500).json({ error: 'Could not send verification email.' });
+  }
+});
+
+// POST /api/auth/verify-register (Step 2: verify OTP, create customer user in DB, issue JWT)
+router.post('/verify-register', async (req, res) => {
+  try {
+    if (!redis) {
+      return res.status(500).json({ error: 'Redis client is not configured' });
+    }
+
+    const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const cleanOtp = String(req.body.otp || '').trim();
+
+    if (!email || !/^\d{6}$/.test(cleanOtp)) {
+      return res.status(400).json({ error: 'Enter your email and a valid 6-digit OTP.' });
+    }
+
+    const pendingKey = `otp:register:${email}`;
+    const raw = await redis.get(pendingKey);
+    if (!raw) {
+      return res.status(400).json({ error: 'Verification code expired or not requested. Start again.' });
+    }
+
+    const pending = JSON.parse(raw);
+    if (pending.attempts >= MAX_ATTEMPTS) {
+      await redis.del(pendingKey);
+      return res.status(429).json({ error: 'Too many incorrect attempts. Request a new code.' });
+    }
+
+    if (pending.hash !== hashOtp(cleanOtp)) {
+      pending.attempts += 1;
+      const ttl = await redis.ttl(pendingKey);
+      await redis.set(pendingKey, JSON.stringify(pending), 'EX', Math.max(ttl, 60));
+      return res.status(400).json({ error: 'Incorrect verification code.' });
+    }
+
+    const existing = await db.query(
+      `SELECT user_id FROM users
+       WHERE LOWER(email) = LOWER($1) OR ($2::varchar IS NOT NULL AND phone_number = $2)`,
+      [pending.email, pending.phone_number]
+    );
+    if (existing.rows.length > 0) {
+      await redis.del(pendingKey);
+      return res.status(409).json({ error: 'Email or phone number is already registered.' });
+    }
+
+    const inserted = await db.query(
+      `INSERT INTO users (name, email, phone_number, password_hash, role)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING user_id, name, email, phone_number, role, created_at;`,
+      [pending.name, pending.email, pending.phone_number, pending.password_hash, pending.role]
+    );
+
+    await redis.del(pendingKey);
+
+    const user = inserted.rows[0];
+    const token = signToken(user);
+
+    return res.status(201).json({
+      message: 'Email verified and account created',
+      token,
+      user: {
+        user_id: user.user_id,
+        name: user.name,
+        email: user.email,
+        phone_number: user.phone_number,
+        role: user.role,
+      },
+    });
+  } catch (error) {
+    console.error('Verify register error:', error.message);
+    if (error.code === '23505') {
+      return res.status(409).json({ error: 'Email or phone number is already registered.' });
+    }
+    return res.status(500).json({ error: 'Account verification failed.' });
+  }
+});
+
+// POST /api/auth/register (kept for direct registration if needed)
 router.post('/register', async (req, res) => {
   try {
     const name = typeof req.body.name === 'string' ? req.body.name.trim() : '';
@@ -212,7 +359,7 @@ router.post('/send-otp', async (req, res) => {
     await sendOtpEmail(user.email, otp, purpose);
 
     return res.status(200).json({
-      message: `Verification code sent to ${maskEmail(user.email)}.`,
+      message: `Verification code sent to ${user.email}.`,
       maskedEmail: maskEmail(user.email),
     });
   } catch (error) {

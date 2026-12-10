@@ -14,13 +14,24 @@ const transporter = nodemailer.createTransport({
 
 export async function sendOtpEmail(toEmail, otp, purpose = 'login') {
   const isReset = purpose === 'reset';
+  const isRegister = purpose === 'register';
+
   const subject = isReset
     ? 'Swiftwake Password Reset Code'
+    : isRegister
+    ? 'Verify Your Swiftwake Email Address'
     : 'Your Swiftwake Login OTP';
 
-  const heading = isReset ? 'Reset your password' : 'Sign in with your one-time code';
+  const heading = isReset
+    ? 'Reset your password'
+    : isRegister
+    ? 'Verify your email address'
+    : 'Sign in with your one-time code';
+
   const actionLine = isReset
     ? 'Use the verification code below to set a new password for your Swiftwake account.'
+    : isRegister
+    ? 'Enter the verification code below to confirm you own this email and create your Swiftwake account.'
     : 'Use the one-time code below to complete your Swiftwake sign-in.';
 
   const html = `

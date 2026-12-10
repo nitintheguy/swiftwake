@@ -28,6 +28,7 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
 
   const [otpSent, setOtpSent] = useState(false);
+  const [registerOtpStep, setRegisterOtpStep] = useState(false);
   const [cooldown, setCooldown] = useState(0);
   const [sendingOtp, setSendingOtp] = useState(false);
 
@@ -53,6 +54,7 @@ export default function LoginPage() {
     setNotice('');
     setOtp('');
     setOtpSent(false);
+    setRegisterOtpStep(false);
 
     if (nextMode === 'register' && email === 'nitin2@swiftwake.com') {
       setEmail('');
@@ -77,6 +79,45 @@ export default function LoginPage() {
     }
 
     navigate('/dashboard', { replace: true, state: location.state });
+  }
+
+  async function requestRegistrationOtp() {
+    const trimmedName = name.trim();
+    const trimmedEmail = email.trim().toLowerCase();
+    const trimmedPhone = phoneNumber.trim();
+
+    if (!trimmedName || !trimmedEmail || !password) {
+      throw new Error('Please fill in your name, email address, and password.');
+    }
+
+    const data = await apiRequest('/api/auth/register-otp', {
+      method: 'POST',
+      body: {
+        name: trimmedName,
+        email: trimmedEmail,
+        phone_number: trimmedPhone || undefined,
+        password,
+      },
+    });
+
+    setRegisterOtpStep(true);
+    setOtp('');
+    setCooldown(60);
+    setNotice(data?.message || `Verification code sent to ${trimmedEmail}.`);
+  }
+
+  async function handleResendRegisterOtp() {
+    if (cooldown > 0 || sendingOtp) return;
+    setError('');
+    setNotice('');
+    setSendingOtp(true);
+    try {
+      await requestRegistrationOtp();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSendingOtp(false);
+    }
   }
 
   async function handleSendOtp(purpose) {
@@ -128,40 +169,18 @@ export default function LoginPage() {
           applyTokenSession(data);
         }
       } else if (mode === 'register') {
-        const trimmedName = name.trim();
-        const trimmedEmail = email.trim().toLowerCase();
-        const trimmedPhone = phoneNumber.trim();
-
-        if (typeof auth.register === 'function') {
-          await auth.register({
-            name: trimmedName,
-            email: trimmedEmail,
-            phone_number: trimmedPhone || undefined,
-            password,
-          });
-          navigate('/dashboard', { replace: true, state: location.state });
+        if (!registerOtpStep) {
+          await requestRegistrationOtp();
         } else {
-          const data = await apiRequest('/api/auth/register', {
+          const trimmedEmail = email.trim().toLowerCase();
+          const data = await apiRequest('/api/auth/verify-register', {
             method: 'POST',
             body: {
-              name: trimmedName,
               email: trimmedEmail,
-              phone_number: trimmedPhone || undefined,
-              password,
+              otp: otp.trim(),
             },
           });
-          if (data?.token) {
-            applyTokenSession(data);
-          } else if (typeof auth.login === 'function') {
-            await auth.login(trimmedEmail, password);
-            navigate('/dashboard', { replace: true, state: location.state });
-          } else {
-            const loginData = await apiRequest('/api/auth/login', {
-              method: 'POST',
-              body: { identifier: trimmedEmail, password },
-            });
-            applyTokenSession(loginData);
-          }
+          applyTokenSession(data);
         }
       } else if (mode === 'otp') {
         const trimmedIdentifier = identifier.trim();
@@ -231,7 +250,7 @@ export default function LoginPage() {
                     : 'text-slate-500 hover:text-slate-900'
                 }`}
               >
-                Email OTP
+                OTP Login
               </button>
               <button
                 type="button"
@@ -255,6 +274,8 @@ export default function LoginPage() {
                 ? 'One-Time Email Code'
                 : mode === 'forgot'
                 ? 'Reset Password'
+                : registerOtpStep
+                ? 'Verify Your Email'
                 : 'Create Swiftwake Account'}
             </h1>
             <p className="mt-1.5 text-sm text-slate-600">
@@ -264,12 +285,14 @@ export default function LoginPage() {
                 ? 'We send a 6-digit verification code to your registered email address.'
                 : mode === 'forgot'
                 ? 'Verify a 6-digit code sent to your email to set a new password.'
+                : registerOtpStep
+                ? `Enter the 6-digit verification code sent to ${email.trim().toLowerCase()} to complete signup.`
                 : 'Create a customer account to book shipments and view your tracking history.'}
             </p>
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-4">
-            {mode === 'register' && (
+            {mode === 'register' && !registerOtpStep && (
               <>
                 <div>
                   <label className="mb-1.5 block text-xs font-medium text-slate-700">
@@ -321,6 +344,42 @@ export default function LoginPage() {
                   </div>
                 </div>
               </>
+            )}
+
+            {mode === 'register' && registerOtpStep && (
+              <div>
+                <div className="mb-1.5 flex items-center justify-between">
+                  <label className="text-xs font-medium text-slate-700">
+                    6-Digit Email Verification Code
+                  </label>
+                  <button
+                    type="button"
+                    disabled={cooldown > 0 || sendingOtp}
+                    onClick={handleResendRegisterOtp}
+                    className="text-xs font-medium text-emerald-700 hover:underline disabled:text-slate-400 disabled:no-underline"
+                  >
+                    {sendingOtp
+                      ? 'Sending...'
+                      : cooldown > 0
+                      ? `Resend in ${cooldown}s`
+                      : 'Resend code'}
+                  </button>
+                </div>
+                <div className="relative">
+                  <KeyRound className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    required
+                    autoFocus
+                    value={otp}
+                    onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))}
+                    placeholder="Enter 6-digit code"
+                    className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pl-10 pr-3.5 font-mono text-sm tracking-widest text-slate-900 placeholder:font-sans placeholder:tracking-normal placeholder:text-slate-400 outline-none transition focus:border-emerald-600"
+                  />
+                </div>
+              </div>
             )}
 
             {mode !== 'register' && (
@@ -389,7 +448,7 @@ export default function LoginPage() {
               </div>
             )}
 
-            {(mode === 'login' || mode === 'register') && (
+            {(mode === 'login' || (mode === 'register' && !registerOtpStep)) && (
               <div>
                 <div className="mb-1.5 flex items-center justify-between">
                   <label className="text-xs font-medium text-slate-700">Password</label>
@@ -462,11 +521,10 @@ export default function LoginPage() {
               </div>
             )}
 
-            {mode === 'register' && (
+            {mode === 'register' && !registerOtpStep && (
               <p className="text-xs text-slate-500">
-                Public signups register as{' '}
-                <span className="font-medium text-slate-700">Customer</span> accounts. Dispatcher
-                and driver credentials are provisioned by an administrator.
+                Public signups verify email ownership via a 6-digit OTP and register as{' '}
+                <span className="font-medium text-slate-700">Customer</span> accounts.
               </p>
             )}
 
@@ -495,15 +553,34 @@ export default function LoginPage() {
                   ? 'Verifying OTP...'
                   : mode === 'forgot'
                   ? 'Resetting password...'
-                  : 'Creating account...'
+                  : registerOtpStep
+                  ? 'Verifying & creating account...'
+                  : 'Sending verification code...'
                 : mode === 'login'
                 ? 'Sign In to Console'
                 : mode === 'otp'
                 ? 'Verify & Sign In'
                 : mode === 'forgot'
                 ? 'Reset Password'
-                : 'Create Account & Continue'}
+                : registerOtpStep
+                ? 'Verify Email & Create Account'
+                : 'Send Email Verification Code'}
             </button>
+
+            {mode === 'register' && registerOtpStep && (
+              <button
+                type="button"
+                onClick={() => {
+                  setRegisterOtpStep(false);
+                  setOtp('');
+                  setError('');
+                  setNotice('');
+                }}
+                className="w-full pt-1 text-center text-xs font-medium text-slate-600 hover:text-slate-900"
+              >
+                Edit registration details
+              </button>
+            )}
 
             {mode === 'forgot' && (
               <button
