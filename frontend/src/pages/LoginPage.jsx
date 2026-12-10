@@ -1,66 +1,192 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useLocation, useNavigate, Link } from 'react-router-dom';
-import { Lock, Mail, User, ArrowLeft, Loader2, Eye, EyeOff } from 'lucide-react';
+import {
+  Lock,
+  Mail,
+  User,
+  Phone,
+  KeyRound,
+  ArrowLeft,
+  Loader2,
+  Eye,
+  EyeOff,
+} from 'lucide-react';
 import { apiRequest } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import Navbar from '../components/Navbar';
 
 export default function LoginPage() {
-  const [mode, setMode] = useState('login'); // 'login' | 'register'
+  // 'login' | 'register' | 'otp' | 'forgot'
+  const [mode, setMode] = useState('login');
   const [name, setName] = useState('');
-  const [email, setEmail] = useState('nitindispatch@swiftwake.com');
+  const [phoneNumber, setPhoneNumber] = useState('');
+  const [email, setEmail] = useState('nitin2@swiftwake.com');
+  const [identifier, setIdentifier] = useState('nitin2@swiftwake.com');
   const [password, setPassword] = useState('');
+  const [otp, setOtp] = useState('');
+  const [newPassword, setNewPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+
+  const [otpSent, setOtpSent] = useState(false);
+  const [cooldown, setCooldown] = useState(0);
+  const [sendingOtp, setSendingOtp] = useState(false);
+
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   const auth = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
 
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const timer = setInterval(() => {
+      setCooldown((c) => (c > 0 ? c - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [cooldown]);
+
   function switchMode(nextMode) {
     setMode(nextMode);
     setError('');
-    if (nextMode === 'register' && email === 'nitindispatch@swiftwake.com') {
+    setNotice('');
+    setOtp('');
+    setOtpSent(false);
+
+    if (nextMode === 'register' && email === 'nitin2@swiftwake.com') {
       setEmail('');
+    }
+    if (nextMode === 'login' && !identifier.trim() && email) {
+      setIdentifier(email);
+    }
+  }
+
+  function applyTokenSession(data) {
+    if (!data?.token) {
+      throw new Error('Authentication succeeded without a session token.');
+    }
+
+    if (typeof auth.completeAuth === 'function') {
+      auth.completeAuth(data);
+    } else {
+      localStorage.setItem('swiftwake_token', data.token);
+      if (data.user) {
+        localStorage.setItem('swiftwake_user', JSON.stringify(data.user));
+      }
+    }
+
+    navigate('/dashboard', { replace: true, state: location.state });
+  }
+
+  async function handleSendOtp(purpose) {
+    setError('');
+    setNotice('');
+    const target = identifier.trim();
+    if (!target) {
+      setError('Enter your registered email or phone number first.');
+      return;
+    }
+
+    setSendingOtp(true);
+    try {
+      const data = await apiRequest('/api/auth/send-otp', {
+        method: 'POST',
+        body: { identifier: target, purpose },
+      });
+      setOtpSent(true);
+      setCooldown(60);
+      setNotice(data?.message || 'Verification code sent to your email.');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSendingOtp(false);
     }
   }
 
   async function handleSubmit(e) {
     e.preventDefault();
     setError('');
+    setNotice('');
     setSubmitting(true);
-
-    const trimmedEmail = email.trim().toLowerCase();
 
     try {
       if (mode === 'login') {
-        await auth.login(trimmedEmail, password);
-      } else {
+        const trimmedIdentifier = identifier.trim();
+        const normalizedLoginId = trimmedIdentifier.includes('@')
+          ? trimmedIdentifier.toLowerCase()
+          : trimmedIdentifier;
+
+        if (typeof auth.login === 'function') {
+          await auth.login(normalizedLoginId, password);
+          navigate('/dashboard', { replace: true, state: location.state });
+        } else {
+          const data = await apiRequest('/api/auth/login', {
+            method: 'POST',
+            body: { identifier: normalizedLoginId, password },
+          });
+          applyTokenSession(data);
+        }
+      } else if (mode === 'register') {
+        const trimmedName = name.trim();
+        const trimmedEmail = email.trim().toLowerCase();
+        const trimmedPhone = phoneNumber.trim();
+
         if (typeof auth.register === 'function') {
           await auth.register({
-            name: name.trim(),
+            name: trimmedName,
             email: trimmedEmail,
+            phone_number: trimmedPhone || undefined,
             password,
           });
+          navigate('/dashboard', { replace: true, state: location.state });
         } else {
           const data = await apiRequest('/api/auth/register', {
             method: 'POST',
             body: {
-              name: name.trim(),
+              name: trimmedName,
               email: trimmedEmail,
+              phone_number: trimmedPhone || undefined,
               password,
             },
           });
-          if (data?.token && typeof auth.setSession === 'function') {
-            auth.setSession(data);
-          } else {
+          if (data?.token) {
+            applyTokenSession(data);
+          } else if (typeof auth.login === 'function') {
             await auth.login(trimmedEmail, password);
+            navigate('/dashboard', { replace: true, state: location.state });
+          } else {
+            const loginData = await apiRequest('/api/auth/login', {
+              method: 'POST',
+              body: { identifier: trimmedEmail, password },
+            });
+            applyTokenSession(loginData);
           }
         }
+      } else if (mode === 'otp') {
+        const trimmedIdentifier = identifier.trim();
+        const data = await apiRequest('/api/auth/verify-otp-login', {
+          method: 'POST',
+          body: { identifier: trimmedIdentifier, otp: otp.trim() },
+        });
+        applyTokenSession(data);
+      } else if (mode === 'forgot') {
+        const trimmedIdentifier = identifier.trim();
+        const data = await apiRequest('/api/auth/reset-password', {
+          method: 'POST',
+          body: {
+            identifier: trimmedIdentifier,
+            otp: otp.trim(),
+            new_password: newPassword,
+          },
+        });
+        setPassword('');
+        setNewPassword('');
+        setOtp('');
+        setOtpSent(false);
+        setMode('login');
+        setNotice(data?.message || 'Password reset successful. Sign in with your new password.');
       }
-
-      navigate('/dashboard', { replace: true, state: location.state });
     } catch (err) {
       setError(err.message);
     } finally {
@@ -82,114 +208,272 @@ export default function LoginPage() {
         </Link>
 
         <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
-          {/* Mode Tabs */}
-          <div className="mb-6 grid grid-cols-2 rounded-xl border border-slate-200 bg-[#f8fafc] p-1">
-            <button
-              type="button"
-              onClick={() => switchMode('login')}
-              className={`rounded-lg py-2 text-xs font-semibold transition ${
-                mode === 'login'
-                  ? 'bg-white text-slate-900 shadow-sm'
-                  : 'text-slate-500 hover:text-slate-900'
-              }`}
-            >
-              Sign In
-            </button>
-            <button
-              type="button"
-              onClick={() => switchMode('register')}
-              className={`rounded-lg py-2 text-xs font-semibold transition ${
-                mode === 'register'
-                  ? 'bg-white text-slate-900 shadow-sm'
-                  : 'text-slate-500 hover:text-slate-900'
-              }`}
-            >
-              Create Account
-            </button>
-          </div>
+          {/* Primary Mode Tabs */}
+          {mode !== 'forgot' && (
+            <div className="mb-6 grid grid-cols-3 rounded-xl border border-slate-200 bg-[#f8fafc] p-1">
+              <button
+                type="button"
+                onClick={() => switchMode('login')}
+                className={`rounded-lg py-2 text-xs font-semibold transition ${
+                  mode === 'login'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-500 hover:text-slate-900'
+                }`}
+              >
+                Sign In
+              </button>
+              <button
+                type="button"
+                onClick={() => switchMode('otp')}
+                className={`rounded-lg py-2 text-xs font-semibold transition ${
+                  mode === 'otp'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-500 hover:text-slate-900'
+                }`}
+              >
+                Email OTP
+              </button>
+              <button
+                type="button"
+                onClick={() => switchMode('register')}
+                className={`rounded-lg py-2 text-xs font-semibold transition ${
+                  mode === 'register'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-500 hover:text-slate-900'
+                }`}
+              >
+                Register
+              </button>
+            </div>
+          )}
 
           <div className="mb-6">
             <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-              {mode === 'login' ? 'Swiftwake Sign In' : 'Create Swiftwake Account'}
+              {mode === 'login'
+                ? 'Swiftwake Sign In'
+                : mode === 'otp'
+                ? 'One-Time Email Code'
+                : mode === 'forgot'
+                ? 'Reset Password'
+                : 'Create Swiftwake Account'}
             </h1>
             <p className="mt-1.5 text-sm text-slate-600">
               {mode === 'login'
-                ? 'Access role-scoped shipments, checkpoint scan logging, and worker summaries.'
+                ? 'Sign in with your email or phone number and password.'
+                : mode === 'otp'
+                ? 'We send a 6-digit verification code to your registered email address.'
+                : mode === 'forgot'
+                ? 'Verify a 6-digit code sent to your email to set a new password.'
                 : 'Create a customer account to book shipments and view your tracking history.'}
             </p>
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-4">
             {mode === 'register' && (
+              <>
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-slate-700">
+                    Full Name
+                  </label>
+                  <div className="relative">
+                    <User className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      required
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      placeholder="e.g. Nitin Mishra"
+                      className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pl-10 pr-3.5 text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-emerald-600"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-slate-700">
+                    Email Address
+                  </label>
+                  <div className="relative">
+                    <Mail className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="email"
+                      required
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="you@swiftwake.com"
+                      className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pl-10 pr-3.5 text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-emerald-600"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-slate-700">
+                    Phone Number (Optional)
+                  </label>
+                  <div className="relative">
+                    <Phone className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="tel"
+                      value={phoneNumber}
+                      onChange={(e) => setPhoneNumber(e.target.value)}
+                      placeholder="+91 98765 43210"
+                      className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pl-10 pr-3.5 text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-emerald-600"
+                    />
+                  </div>
+                </div>
+              </>
+            )}
+
+            {mode !== 'register' && (
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-slate-700">
-                  Full Name
+                  Email or Phone Number
+                </label>
+                <div className="flex gap-2">
+                  <div className="relative flex-1">
+                    <Mail className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      required
+                      value={identifier}
+                      onChange={(e) => {
+                        setIdentifier(e.target.value);
+                        if (e.target.value.includes('@')) {
+                          setEmail(e.target.value);
+                        }
+                      }}
+                      placeholder="you@swiftwake.com or +919876543210"
+                      className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pl-10 pr-3.5 text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-emerald-600"
+                    />
+                  </div>
+
+                  {(mode === 'otp' || mode === 'forgot') && (
+                    <button
+                      type="button"
+                      disabled={sendingOtp || cooldown > 0}
+                      onClick={() => handleSendOtp(mode === 'forgot' ? 'reset' : 'login')}
+                      className="shrink-0 rounded-lg border border-slate-300 bg-[#f8fafc] px-3 py-2.5 text-xs font-semibold text-slate-800 transition hover:bg-slate-100 disabled:opacity-50"
+                    >
+                      {sendingOtp ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : cooldown > 0 ? (
+                        `Resend (${cooldown}s)`
+                      ) : otpSent ? (
+                        'Resend OTP'
+                      ) : (
+                        'Send OTP'
+                      )}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {(mode === 'otp' || mode === 'forgot') && (
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-slate-700">
+                  6-Digit Email OTP
                 </label>
                 <div className="relative">
-                  <User className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <KeyRound className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                   <input
                     type="text"
+                    inputMode="numeric"
+                    maxLength={6}
                     required
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="e.g. Nitin Mishra"
-                    className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pl-10 pr-3.5 text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-emerald-600"
+                    value={otp}
+                    onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))}
+                    placeholder="Enter 6-digit code"
+                    className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pl-10 pr-3.5 font-mono text-sm tracking-widest text-slate-900 placeholder:font-sans placeholder:tracking-normal placeholder:text-slate-400 outline-none transition focus:border-emerald-600"
                   />
                 </div>
               </div>
             )}
 
-            <div>
-              <label className="mb-1.5 block text-xs font-medium text-slate-700">
-                Email Address
-              </label>
-              <div className="relative">
-                <Mail className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@swiftwake.com"
-                  className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pl-10 pr-3.5 text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-emerald-600"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="mb-1.5 block text-xs font-medium text-slate-700">
-                Password
-              </label>
-              <div className="relative">
-                <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  required
-                  minLength={6}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Enter your password"
-                  className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pl-10 pr-10 text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-emerald-600"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-slate-400 transition hover:text-slate-700"
-                >
-                  {showPassword ? (
-                    <EyeOff className="h-4 w-4" />
-                  ) : (
-                    <Eye className="h-4 w-4" />
+            {(mode === 'login' || mode === 'register') && (
+              <div>
+                <div className="mb-1.5 flex items-center justify-between">
+                  <label className="text-xs font-medium text-slate-700">Password</label>
+                  {mode === 'login' && (
+                    <button
+                      type="button"
+                      onClick={() => switchMode('forgot')}
+                      className="text-xs font-medium text-emerald-700 hover:underline"
+                    >
+                      Forgot password?
+                    </button>
                   )}
-                </button>
+                </div>
+                <div className="relative">
+                  <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Enter your password"
+                    className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pl-10 pr-10 text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-emerald-600"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-slate-400 transition hover:text-slate-700"
+                  >
+                    {showPassword ? (
+                      <EyeOff className="h-4 w-4" />
+                    ) : (
+                      <Eye className="h-4 w-4" />
+                    )}
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
+
+            {mode === 'forgot' && (
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-slate-700">
+                  New Password
+                </label>
+                <div className="relative">
+                  <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="At least 6 characters"
+                    className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pl-10 pr-10 text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-emerald-600"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-slate-400 transition hover:text-slate-700"
+                  >
+                    {showPassword ? (
+                      <EyeOff className="h-4 w-4" />
+                    ) : (
+                      <Eye className="h-4 w-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+            )}
 
             {mode === 'register' && (
               <p className="text-xs text-slate-500">
-                Public signups register as <span className="font-medium text-slate-700">Customer</span> accounts. Dispatcher and driver credentials are provisioned by an administrator.
+                Public signups register as{' '}
+                <span className="font-medium text-slate-700">Customer</span> accounts. Dispatcher
+                and driver credentials are provisioned by an administrator.
               </p>
+            )}
+
+            {notice && (
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-700">
+                {notice}
+              </div>
             )}
 
             {error && (
@@ -207,11 +491,29 @@ export default function LoginPage() {
               {submitting
                 ? mode === 'login'
                   ? 'Signing in...'
+                  : mode === 'otp'
+                  ? 'Verifying OTP...'
+                  : mode === 'forgot'
+                  ? 'Resetting password...'
                   : 'Creating account...'
                 : mode === 'login'
                 ? 'Sign In to Console'
+                : mode === 'otp'
+                ? 'Verify & Sign In'
+                : mode === 'forgot'
+                ? 'Reset Password'
                 : 'Create Account & Continue'}
             </button>
+
+            {mode === 'forgot' && (
+              <button
+                type="button"
+                onClick={() => switchMode('login')}
+                className="w-full pt-1 text-center text-xs font-medium text-slate-600 hover:text-slate-900"
+              >
+                Back to Sign In
+              </button>
+            )}
           </form>
         </div>
       </main>

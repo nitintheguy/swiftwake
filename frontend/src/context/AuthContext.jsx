@@ -24,18 +24,32 @@ export function AuthProvider({ children }) {
     return user?.role || decodeJwtPayload(token)?.role || '';
   }, [token, user]);
 
+  function applyAuthResponse(data, fallbackEmail = '') {
+    if (!data?.token) {
+      throw new Error('Authentication succeeded without a session token.');
+    }
+    const resolvedUser =
+      data.user || decodeJwtPayload(data.token) || (fallbackEmail ? { email: fallbackEmail } : null);
+
+    localStorage.setItem('swiftwake_token', data.token);
+    if (resolvedUser) {
+      localStorage.setItem('swiftwake_user', JSON.stringify(resolvedUser));
+    }
+    setToken(data.token);
+    setUser(resolvedUser);
+    return resolvedUser;
+  }
+
   async function login(email, password) {
     const data = await apiRequest('/api/auth/login', {
       method: 'POST',
       body: { email, password },
     });
+    return applyAuthResponse(data, email);
+  }
 
-    const resolvedUser = data.user || decodeJwtPayload(data.token) || { email };
-    localStorage.setItem('swiftwake_token', data.token);
-    localStorage.setItem('swiftwake_user', JSON.stringify(resolvedUser));
-    setToken(data.token);
-    setUser(resolvedUser);
-    return resolvedUser;
+  function completeAuth(data) {
+    return applyAuthResponse(data);
   }
 
   function logout() {
@@ -51,6 +65,7 @@ export function AuthProvider({ children }) {
     role,
     isAuthenticated: Boolean(token),
     login,
+    completeAuth,
     logout,
   };
 
