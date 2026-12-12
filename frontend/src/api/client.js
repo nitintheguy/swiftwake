@@ -1,5 +1,4 @@
-const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000';
-
+const API_BASE = import.meta.env.VITE_API_BASE_URL || 'https://swiftwake-backend.onrender.com';
 export async function apiRequest(path, { method = 'GET', body, token } = {}) {
   const headers = {
     'Content-Type': 'application/json',
