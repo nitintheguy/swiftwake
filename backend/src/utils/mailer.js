@@ -1,38 +1,31 @@
-import nodemailer from 'nodemailer';
 
-const transporter = nodemailer.createTransport({
-  host: process.env.SMTP_HOST || 'smtp.gmail.com',
-  port: Number(process.env.SMTP_PORT) || 587,
-  secure: false,
-  auth: process.env.SMTP_USER
-    ? {
-        user: process.env.SMTP_USER,
-        pass: process.env.SMTP_PASS,
-      }
-    : undefined,
-});
+const FROM_EMAIL = process.env.RESEND_FROM_EMAIL || 'Swiftwake <onboarding@resend.dev>';
 
-export async function sendOtpEmail(toEmail, otp, purpose = 'login') {
+async function sendOtpEmail(toEmail, otp, purpose = 'login') {
+  if (!process.env.RESEND_API_KEY) {
+    throw new Error('RESEND_API_KEY is not configured');
+  }
+
   const isReset = purpose === 'reset';
   const isRegister = purpose === 'register';
 
   const subject = isReset
     ? 'Swiftwake Password Reset Code'
     : isRegister
-    ? 'Verify Your Swiftwake Email Address'
-    : 'Your Swiftwake Login OTP';
+      ? 'Verify Your Swiftwake Email Address'
+      : 'Your Swiftwake Login OTP';
 
   const heading = isReset
     ? 'Reset your password'
     : isRegister
-    ? 'Verify your email address'
-    : 'Sign in with your one-time code';
+      ? 'Verify your email address'
+      : 'Sign in with your one-time code';
 
   const actionLine = isReset
     ? 'Use the verification code below to set a new password for your Swiftwake account.'
     : isRegister
-    ? 'Enter the verification code below to confirm you own this email and create your Swiftwake account.'
-    : 'Use the one-time code below to complete your Swiftwake sign-in.';
+      ? 'Enter the verification code below to confirm you own this email and create your Swiftwake account.'
+      : 'Use the one-time code below to complete your Swiftwake sign-in.';
 
   const html = `
     <div style="font-family: Arial, sans-serif; max-width: 460px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px;">
@@ -46,15 +39,34 @@ export async function sendOtpEmail(toEmail, otp, purpose = 'login') {
     </div>
   `;
 
-  if (!process.env.SMTP_USER) {
-    console.log(`[DEV OTP - ${purpose.toUpperCase()}] -> ${toEmail}: ${otp}`);
-    return;
+  const response = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      from: FROM_EMAIL,
+      to: [toEmail],
+      subject,
+      html,
+    }),
+  });
+
+  const result = await response.json();
+
+  if (!response.ok) {
+    console.error('[Mailer] Resend API error:', {
+      status: response.status,
+      message: result.message || result.name || 'Email request failed',
+    });
+
+    throw new Error('Email delivery request failed');
   }
 
-  await transporter.sendMail({
-    from: process.env.SMTP_FROM || process.env.SMTP_USER,
-    to: toEmail,
-    subject,
-    html,
-  });
+  console.log('[Mailer] Email accepted by Resend:', result.id);
+
+  return result;
 }
+
+module.exports = { sendOtpEmail };
