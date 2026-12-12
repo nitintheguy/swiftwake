@@ -1,3 +1,4 @@
+
 const redisClient = require('../config/redis');
 const { SCAN_STREAM_KEY } = require('../services/scanStream');
 
@@ -11,16 +12,27 @@ const LATEST_SCAN_TTL_SECONDS = Number(process.env.LATEST_SCAN_TTL_SECONDS || 86
 
 function parseStreamFields(fieldArray) {
   const entry = {};
+
   for (let i = 0; i < fieldArray.length; i += 2) {
     entry[fieldArray[i]] = fieldArray[i + 1];
   }
+
   return entry;
 }
 
 async function ensureConsumerGroup() {
   try {
-    await redisClient.xgroup('CREATE', SCAN_STREAM_KEY, CONSUMER_GROUP, '$', 'MKSTREAM');
-    console.log(`[Consumer] Created group "${CONSUMER_GROUP}" on stream "${SCAN_STREAM_KEY}"`);
+    await redisClient.xgroup(
+      'CREATE',
+      SCAN_STREAM_KEY,
+      CONSUMER_GROUP,
+      '$',
+      'MKSTREAM'
+    );
+
+    console.log(
+      `[Consumer] Created group "${CONSUMER_GROUP}" on stream "${SCAN_STREAM_KEY}"`
+    );
   } catch (err) {
     if (err.message && err.message.includes('BUSYGROUP')) {
       console.log(`[Consumer] Group "${CONSUMER_GROUP}" already exists`);
@@ -32,24 +44,33 @@ async function ensureConsumerGroup() {
 
 async function handleScanEvent(messageId, fields) {
   const event = parseStreamFields(fields);
+
   const trackingKey = event.tracking_number
     ? `shipment:latest-scan:${event.tracking_number}`
     : `shipment:latest-scan:id:${event.shipment_id}`;
 
   const summary = {
     messageId,
+    scan_id: event.scan_id,
     shipment_id: event.shipment_id,
     tracking_number: event.tracking_number,
     scan_status: event.scan_status,
     location_hub: event.location_hub,
+    scanned_by: event.scanned_by,
     occurred_at: event.occurred_at,
     processed_at: new Date().toISOString(),
   };
 
-  await redisClient.set(trackingKey, JSON.stringify(summary), 'EX', LATEST_SCAN_TTL_SECONDS);
+  await redisClient.set(
+    trackingKey,
+    JSON.stringify(summary),
+    'EX',
+    LATEST_SCAN_TTL_SECONDS
+  );
 
   console.log('[Consumer] Processed & cached scan event:', {
     key: trackingKey,
+    scan_id: summary.scan_id,
     shipment_id: summary.shipment_id,
     tracking_number: summary.tracking_number,
     scan_status: summary.scan_status,
@@ -59,7 +80,6 @@ async function handleScanEvent(messageId, fields) {
 
 async function claimStalledMessages() {
   try {
-    // XAUTOCLAIM returns [nextStartId, claimedEntries, deletedIds]
     const result = await redisClient.xautoclaim(
       SCAN_STREAM_KEY,
       CONSUMER_GROUP,
@@ -70,25 +90,38 @@ async function claimStalledMessages() {
       BATCH_COUNT
     );
 
-    const claimed = Array.isArray(result) && Array.isArray(result[1]) ? result[1] : [];
+    const claimed = Array.isArray(result) && Array.isArray(result[1])
+      ? result[1]
+      : [];
+
     for (const entry of claimed) {
       if (!Array.isArray(entry) || entry.length < 2) continue;
+
       const [messageId, fields] = entry;
       if (!fields) continue;
+
       console.warn(`[Consumer] Reclaimed stalled message ${messageId}`);
+
       await handleScanEvent(messageId, fields);
       await redisClient.xack(SCAN_STREAM_KEY, CONSUMER_GROUP, messageId);
     }
   } catch (err) {
-    console.error('[Consumer] Error reclaiming stalled messages:', err.message);
+    console.error(
+      '[Consumer] Error reclaiming stalled messages:',
+      err.message
+    );
   }
 }
 
 async function startConsumer() {
   await ensureConsumerGroup();
-  console.log(`[Consumer] Listening on "${SCAN_STREAM_KEY}" as "${CONSUMER_NAME}" (group: "${CONSUMER_GROUP}")`);
+
+  console.log(
+    `[Consumer] Listening on "${SCAN_STREAM_KEY}" as "${CONSUMER_NAME}" (group: "${CONSUMER_GROUP}")`
+  );
 
   let running = true;
+
   const claimTimer = setInterval(() => {
     if (running) {
       claimStalledMessages();
@@ -98,12 +131,15 @@ async function startConsumer() {
   const shutdown = async () => {
     running = false;
     clearInterval(claimTimer);
+
     console.log('[Consumer] Shutting down...');
+
     try {
       await redisClient.quit();
     } catch (_) {
       redisClient.disconnect();
     }
+
     process.exit(0);
   };
 
@@ -132,12 +168,22 @@ async function startConsumer() {
       for (const [, messages] of response) {
         for (const [messageId, fields] of messages) {
           await handleScanEvent(messageId, fields);
-          await redisClient.xack(SCAN_STREAM_KEY, CONSUMER_GROUP, messageId);
+
+          await redisClient.xack(
+            SCAN_STREAM_KEY,
+            CONSUMER_GROUP,
+            messageId
+          );
         }
       }
     } catch (err) {
       if (!running) break;
-      console.error('[Consumer] Error reading/processing stream:', err.message);
+
+      console.error(
+        '[Consumer] Error reading/processing stream:',
+        err.message
+      );
+
       await new Promise((resolve) => setTimeout(resolve, 1000));
     }
   }

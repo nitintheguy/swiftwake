@@ -1,3 +1,4 @@
+
 const express = require('express');
 const crypto = require('crypto');
 const router = express.Router();
@@ -20,6 +21,7 @@ router.post('/shipments', verifyToken, async (req, res) => {
       typeof req.body.tracking_number === 'string'
         ? req.body.tracking_number.trim().toUpperCase()
         : '';
+
     const trackingNumber = rawTracking || generateWaybill();
 
     const senderId = isStaff
@@ -28,8 +30,10 @@ router.post('/shipments', verifyToken, async (req, res) => {
 
     const recipientName =
       typeof req.body.recipient_name === 'string' ? req.body.recipient_name.trim() : '';
+
     const originAddress =
       typeof req.body.origin_address === 'string' ? req.body.origin_address.trim() : '';
+
     const destinationAddress =
       typeof req.body.destination_address === 'string'
         ? req.body.destination_address.trim()
@@ -39,16 +43,20 @@ router.post('/shipments', verifyToken, async (req, res) => {
       typeof req.body.service_tier === 'string' && req.body.service_tier.trim()
         ? req.body.service_tier.trim()
         : 'Standard Parcel';
+
     const packageType =
       typeof req.body.package_type === 'string' && req.body.package_type.trim()
         ? req.body.package_type.trim()
         : 'Standard Box';
 
     const weightKg = Math.max(0.1, Number.parseFloat(req.body.weight_kg) || 1);
+
     const dimensionsCm =
       typeof req.body.dimensions_cm === 'string' ? req.body.dimensions_cm.trim() : '';
+
     const declaredValue = Math.max(0, Number.parseFloat(req.body.declared_value) || 0);
     const estimatedCost = Math.max(0, Number.parseFloat(req.body.estimated_cost) || 0);
+
     const parcelNotes =
       typeof req.body.parcel_notes === 'string' ? req.body.parcel_notes.trim() : '';
 
@@ -103,11 +111,15 @@ router.post('/shipments', verifyToken, async (req, res) => {
     console.error('Error creating shipment:', error.message);
 
     if (error.code === '23505') {
-      return res.status(409).json({ error: 'A shipment with this tracking number already exists.' });
+      return res.status(409).json({
+        error: 'A shipment with this tracking number already exists.',
+      });
     }
 
     if (error.code === '23503') {
-      return res.status(400).json({ error: 'Invalid sender_id: User does not exist.' });
+      return res.status(400).json({
+        error: 'Invalid sender_id: User does not exist.',
+      });
     }
 
     return res.status(500).json({ error: 'Internal server error' });
@@ -123,8 +135,12 @@ router.get('/shipments', verifyToken, async (req, res) => {
     const parsedLimit = Number.parseInt(req.query.limit ?? '10', 10);
 
     const page = Number.isInteger(parsedPage) && parsedPage > 0 ? parsedPage : 1;
+
     const limit =
-      Number.isInteger(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 100) : 10;
+      Number.isInteger(parsedLimit) && parsedLimit > 0
+        ? Math.min(parsedLimit, 100)
+        : 10;
+
     const offset = (page - 1) * limit;
 
     let conditions = [];
@@ -165,10 +181,12 @@ router.get('/shipments', verifyToken, async (req, res) => {
       countConditions.push(`s.sender_id = $${countParamIndex++}`);
       countValues.push(req.user.user_id);
     }
+
     if (status) {
       countConditions.push(`s.current_status = $${countParamIndex++}`);
       countValues.push(status);
     }
+
     if (countConditions.length > 0) {
       countQuery += ` WHERE ` + countConditions.join(' AND ');
     }
@@ -196,6 +214,7 @@ router.get('/shipments', verifyToken, async (req, res) => {
 router.get('/shipments/:tracking_number', rateLimiter(20, 60), async (req, res) => {
   try {
     const trackingNumber = String(req.params.tracking_number || '').trim().toUpperCase();
+
     if (!trackingNumber) {
       return res.status(400).json({ error: 'tracking_number is required' });
     }
@@ -203,8 +222,10 @@ router.get('/shipments/:tracking_number', rateLimiter(20, 60), async (req, res) 
     const cacheKey = `shipment:tracking:${trackingNumber}`;
 
     const cachedData = await redisClient.get(cacheKey);
+
     if (cachedData) {
       console.log(`[Cache Hit] Serving tracking number ${trackingNumber} from Redis`);
+
       return res.status(200).json({
         source: 'cache',
         shipment: JSON.parse(cachedData),
@@ -212,6 +233,7 @@ router.get('/shipments/:tracking_number', rateLimiter(20, 60), async (req, res) 
     }
 
     console.log(`[Cache Miss] Fetching tracking number ${trackingNumber} from PostgreSQL`);
+
     const query = `
       SELECT s.shipment_id, s.tracking_number, s.recipient_name, s.origin_address,
              s.destination_address, s.service_tier, s.package_type, s.weight_kg,
@@ -221,6 +243,7 @@ router.get('/shipments/:tracking_number', rateLimiter(20, 60), async (req, res) 
       JOIN users u ON s.sender_id = u.user_id
       WHERE s.tracking_number = $1;
     `;
+
     const result = await db.query(query, [trackingNumber]);
 
     if (result.rows.length === 0) {
@@ -228,6 +251,7 @@ router.get('/shipments/:tracking_number', rateLimiter(20, 60), async (req, res) 
     }
 
     const shipment = result.rows[0];
+
     await redisClient.setex(cacheKey, 60, JSON.stringify(shipment));
 
     return res.status(200).json({
@@ -240,92 +264,114 @@ router.get('/shipments/:tracking_number', rateLimiter(20, 60), async (req, res) 
   }
 });
 
-// POST /api/shipments/:shipment_id/scans - Log a new tracking audit checkpoint (Staff only with Cache Invalidation)
-router.post('/shipments/:shipment_id/scans', verifyToken, verifyRole(['driver', 'dispatcher', 'admin']), async (req, res) => {
-  try {
-    const shipmentId = Number.parseInt(req.params.shipment_id, 10);
-    if (!Number.isInteger(shipmentId) || shipmentId <= 0) {
-      return res.status(400).json({ error: 'Invalid shipment_id parameter' });
-    }
-
-    const locationHub =
-      typeof req.body.location_hub === 'string' ? req.body.location_hub.trim() : '';
-    const scanStatus =
-      typeof req.body.scan_status === 'string' ? req.body.scan_status.trim() : '';
-    const scannedBy = req.user.user_id;
-
-    if (!locationHub || !scanStatus) {
-      return res.status(400).json({
-        error: 'Missing required fields: location_hub, scan_status',
-      });
-    }
-
-    const shipmentCheck = await db.query(
-      'SELECT * FROM shipments WHERE shipment_id = $1',
-      [shipmentId]
-    );
-
-    if (shipmentCheck.rows.length === 0) {
-      return res.status(404).json({ error: 'Shipment not found' });
-    }
-
-    const existingShipment = shipmentCheck.rows[0];
-
-    const scanQuery = `
-      INSERT INTO scan_events (shipment_id, location_hub, scan_status, scanned_by)
-      VALUES ($1, $2, $3, $4)
-      RETURNING *;
-    `;
-    const scanValues = [shipmentId, locationHub, scanStatus, scannedBy];
-    const newScan = await db.query(scanQuery, scanValues);
-
-    const updateShipmentQuery = `
-      UPDATE shipments
-      SET current_status = $1, updated_at = CURRENT_TIMESTAMP
-      WHERE shipment_id = $2
-      RETURNING *;
-    `;
-    const updatedShipment = await db.query(updateShipmentQuery, [scanStatus, shipmentId]);
-
-    await redisClient.del(`shipment:tracking:${existingShipment.tracking_number}`);
-
+// POST /api/shipments/:shipment_id/scans - Log a new tracking audit checkpoint
+router.post(
+  '/shipments/:shipment_id/scans',
+  verifyToken,
+  verifyRole(['driver', 'dispatcher', 'admin']),
+  async (req, res) => {
     try {
-      const createdScan = newScan.rows[0];
-      await publishScanEvent({
-        scan_id: createdScan.scan_id ?? '',
-        shipment_id: shipmentId,
-        tracking_number: existingShipment.tracking_number,
-        location_hub: locationHub,
-        scan_status: scanStatus,
-        scanned_by: scannedBy,
-        occurred_at: createdScan.created_at
-          ? new Date(createdScan.created_at).toISOString()
-          : new Date().toISOString(),
+      const shipmentId = Number.parseInt(req.params.shipment_id, 10);
+
+      if (!Number.isInteger(shipmentId) || shipmentId <= 0) {
+        return res.status(400).json({ error: 'Invalid shipment_id parameter' });
+      }
+
+      const locationHub =
+        typeof req.body.location_hub === 'string' ? req.body.location_hub.trim() : '';
+
+      const scanStatus =
+        typeof req.body.scan_status === 'string' ? req.body.scan_status.trim() : '';
+
+      const scannedBy = req.user.user_id;
+
+      if (!locationHub || !scanStatus) {
+        return res.status(400).json({
+          error: 'Missing required fields: location_hub, scan_status',
+        });
+      }
+
+      const shipmentCheck = await db.query(
+        'SELECT * FROM shipments WHERE shipment_id = $1',
+        [shipmentId]
+      );
+
+      if (shipmentCheck.rows.length === 0) {
+        return res.status(404).json({ error: 'Shipment not found' });
+      }
+
+      const existingShipment = shipmentCheck.rows[0];
+
+      const scanQuery = `
+        INSERT INTO scan_events (shipment_id, location_hub, scan_status, scanned_by)
+        VALUES ($1, $2, $3, $4)
+        RETURNING *;
+      `;
+
+      const scanValues = [shipmentId, locationHub, scanStatus, scannedBy];
+      const newScan = await db.query(scanQuery, scanValues);
+
+      const updateShipmentQuery = `
+        UPDATE shipments
+        SET current_status = $1, updated_at = CURRENT_TIMESTAMP
+        WHERE shipment_id = $2
+        RETURNING *;
+      `;
+
+      const updatedShipment = await db.query(updateShipmentQuery, [
+        scanStatus,
+        shipmentId,
+      ]);
+
+      await redisClient.del(
+        `shipment:tracking:${existingShipment.tracking_number}`
+      );
+
+      try {
+        const createdScan = newScan.rows[0];
+
+        await publishScanEvent({
+          scan_id: createdScan.event_id,
+          shipment_id: shipmentId,
+          tracking_number: existingShipment.tracking_number,
+          location_hub: locationHub,
+          scan_status: scanStatus,
+          scanned_by: scannedBy,
+          occurred_at: createdScan.timestamp
+            ? new Date(createdScan.timestamp).toISOString()
+            : new Date().toISOString(),
+        });
+      } catch (streamError) {
+        console.error(
+          'Failed to publish scan event to Redis Stream:',
+          streamError.message
+        );
+      }
+
+      return res.status(201).json({
+        message: 'Scan event logged successfully',
+        scan_event: newScan.rows[0],
+        updated_shipment: updatedShipment.rows[0],
       });
-    } catch (streamError) {
-      console.error('Failed to publish scan event to Redis Stream:', streamError.message);
+    } catch (error) {
+      console.error('Error logging scan event:', error.message);
+
+      if (error.code === '23503') {
+        return res.status(400).json({
+          error: 'Invalid user reference: User does not exist.',
+        });
+      }
+
+      return res.status(500).json({ error: 'Internal server error' });
     }
-
-    return res.status(201).json({
-      message: 'Scan event logged successfully',
-      scan_event: newScan.rows[0],
-      updated_shipment: updatedShipment.rows[0],
-    });
-  } catch (error) {
-    console.error('Error logging scan event:', error.message);
-
-    if (error.code === '23503') {
-      return res.status(400).json({ error: 'Invalid user reference: User does not exist.' });
-    }
-
-    return res.status(500).json({ error: 'Internal server error' });
   }
-});
+);
 
 // GET /api/shipments/:shipment_id/scans - Retrieve scan audit history for a shipment
 router.get('/shipments/:shipment_id/scans', verifyToken, async (req, res) => {
   try {
     const shipmentId = Number.parseInt(req.params.shipment_id, 10);
+
     if (!Number.isInteger(shipmentId) || shipmentId <= 0) {
       return res.status(400).json({ error: 'Invalid shipment_id parameter' });
     }
@@ -340,12 +386,16 @@ router.get('/shipments/:shipment_id/scans', verifyToken, async (req, res) => {
     }
 
     const shipment = shipmentResult.rows[0];
+
     if (req.user.role === 'customer' && shipment.sender_id !== req.user.user_id) {
-      return res.status(403).json({ error: 'Forbidden: You do not have access to this shipment' });
+      return res.status(403).json({
+        error: 'Forbidden: You do not have access to this shipment',
+      });
     }
 
     const scansResult = await db.query(
-      `SELECT se.event_id, se.shipment_id, se.location_hub, se.scan_status, se.scanned_by, u.name AS scanned_by_name, se.timestamp
+      `SELECT se.event_id, se.shipment_id, se.location_hub, se.scan_status,
+              se.scanned_by, u.name AS scanned_by_name, se.timestamp
        FROM scan_events se
        LEFT JOIN users u ON se.scanned_by = u.user_id
        WHERE se.shipment_id = $1
@@ -370,12 +420,15 @@ router.get('/shipments/:shipment_id/scans', verifyToken, async (req, res) => {
 router.get('/shipments/:tracking_number/latest-scan', verifyToken, async (req, res) => {
   try {
     const trackingNumber = String(req.params.tracking_number || '').trim().toUpperCase();
+
     if (!trackingNumber) {
       return res.status(400).json({ error: 'tracking_number is required' });
     }
 
     const shipmentResult = await db.query(
-      'SELECT shipment_id, tracking_number, sender_id, current_status, updated_at FROM shipments WHERE tracking_number = $1',
+      `SELECT shipment_id, tracking_number, sender_id, current_status, updated_at
+       FROM shipments
+       WHERE tracking_number = $1`,
       [trackingNumber]
     );
 
@@ -384,8 +437,11 @@ router.get('/shipments/:tracking_number/latest-scan', verifyToken, async (req, r
     }
 
     const shipment = shipmentResult.rows[0];
+
     if (req.user.role === 'customer' && shipment.sender_id !== req.user.user_id) {
-      return res.status(403).json({ error: 'Forbidden: You do not have access to this shipment' });
+      return res.status(403).json({
+        error: 'Forbidden: You do not have access to this shipment',
+      });
     }
 
     const summaryKey = `shipment:latest-scan:${trackingNumber}`;
@@ -399,7 +455,8 @@ router.get('/shipments/:tracking_number/latest-scan', verifyToken, async (req, r
     }
 
     const latestDbScan = await db.query(
-      `SELECT event_id, shipment_id, location_hub, scan_status, timestamp AS occurred_at
+      `SELECT event_id, shipment_id, location_hub, scan_status,
+              timestamp AS occurred_at
        FROM scan_events
        WHERE shipment_id = $1
        ORDER BY timestamp DESC, event_id DESC
