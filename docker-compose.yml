@@ -1,21 +1,4 @@
 services:
-  worker:
-    build:
-      context: ./backend
-    container_name: swiftwake-worker
-    command: ["node", "src/workers/scanStreamConsumer.js"]
-    env_file:
-      - ./backend/.env
-    environment:
-      SCAN_STREAM_GROUP: swiftwake-scan-workers
-      SCAN_STREAM_CONSUMER: worker-1
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    restart: unless-stopped
-
   postgres:
     image: postgres:16-alpine
     container_name: swiftwake-postgres
