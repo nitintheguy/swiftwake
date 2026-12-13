@@ -2,6 +2,7 @@
 const redisClient = require('../config/redis');
 const workerRedis = redisClient.duplicate();
 const { SCAN_STREAM_KEY } = require('../services/scanStream');
+const { sendShipmentEmail } = require('../utils/mailer');
 
 const CONSUMER_GROUP = process.env.SCAN_STREAM_GROUP || 'swiftwake-scan-workers';
 const CONSUMER_NAME = process.env.SCAN_STREAM_CONSUMER || `worker-${process.pid}`;
@@ -10,6 +11,7 @@ const BATCH_COUNT = Number(process.env.SCAN_STREAM_COUNT || 10);
 const IDLE_CLAIM_MS = Number(process.env.SCAN_STREAM_IDLE_MS || 30000);
 const CLAIM_INTERVAL_MS = Number(process.env.SCAN_STREAM_CLAIM_INTERVAL_MS || 15000);
 const LATEST_SCAN_TTL_SECONDS = Number(process.env.LATEST_SCAN_TTL_SECONDS || 86400);
+const NOTIFICATION_TTL_SECONDS = 60 * 60 * 24 * 30;
 
 function parseStreamFields(fieldArray) {
   const entry = {};
@@ -41,8 +43,60 @@ async function ensureConsumerGroup() {
   }
 }
 
+async function sendShipmentNotification(event, status) {
+  if (!event.recipient_email) {
+    console.warn('[Consumer] No customer email for notification:', {
+      tracking_number: event.tracking_number,
+      status,
+    });
+    return;
+  }
+
+  // One notification per shipment and notification type.
+  const notificationKey =
+    `shipment:notification:sent:${event.shipment_id}:${status}`;
+
+  const alreadySent = await workerRedis.get(notificationKey);
+
+  if (alreadySent) {
+    console.log('[Consumer] Duplicate notification skipped:', {
+      shipment_id: event.shipment_id,
+      status,
+    });
+    return;
+  }
+
+  await sendShipmentEmail({
+    to: event.recipient_email,
+    recipient_name: event.recipient_name,
+    tracking_number: event.tracking_number,
+    destination_address: event.destination_address,
+    status,
+  });
+
+  // Only mark it sent after the email service accepts the request.
+  await workerRedis.set(
+    notificationKey,
+    'sent',
+    'EX',
+    NOTIFICATION_TTL_SECONDS
+  );
+}
+
 async function handleScanEvent(messageId, fields) {
   const event = parseStreamFields(fields);
+  const eventType = event.event_type || 'scan';
+
+  if (eventType === 'shipment_created') {
+    await sendShipmentNotification(event, 'shipment_created');
+
+    console.log('[Consumer] Shipment creation notification processed:', {
+      shipment_id: event.shipment_id,
+      tracking_number: event.tracking_number,
+    });
+
+    return;
+  }
 
   const trackingKey = event.tracking_number
     ? `shipment:latest-scan:${event.tracking_number}`
@@ -66,6 +120,13 @@ async function handleScanEvent(messageId, fields) {
     'EX',
     LATEST_SCAN_TTL_SECONDS
   );
+
+  if (
+    event.scan_status === 'Out for Delivery' ||
+    event.scan_status === 'Delivered'
+  ) {
+    await sendShipmentNotification(event, event.scan_status);
+  }
 
   console.log('[Consumer] Processed scan event:', {
     scan_id: summary.scan_id,
@@ -139,6 +200,7 @@ async function startConsumer() {
             if (!running) break;
 
             await handleScanEvent(messageId, fields);
+
             await workerRedis.xack(
               SCAN_STREAM_KEY,
               CONSUMER_GROUP,

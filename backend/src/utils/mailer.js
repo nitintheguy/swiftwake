@@ -41,4 +41,37 @@ async function sendOtpEmail(toEmail, otp, purpose = 'login') {
   }
 }
 
-module.exports = { sendOtpEmail };
+
+async function sendShipmentEmail(notification) {
+  const scriptUrl = process.env.GOOGLE_SCRIPT_URL;
+  const token = process.env.SWIFTWAKE_MAIL_TOKEN;
+
+  if (!scriptUrl || !token) {
+    throw new Error('Google Mail service is not configured');
+  }
+
+  const response = await fetch(scriptUrl, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      type: 'shipment',
+      token,
+      ...notification,
+    }),
+  });
+
+  const result = await response.json();
+
+  if (!response.ok || !result.success) {
+    throw new Error(result.message || 'Shipment email delivery failed');
+  }
+
+  console.log('[Mailer] Shipment notification sent:', notification.status);
+
+  return result;
+}
+
+
+module.exports = { sendOtpEmail, sendShipmentEmail };

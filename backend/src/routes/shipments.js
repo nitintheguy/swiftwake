@@ -29,10 +29,14 @@ router.post('/shipments', verifyToken, async (req, res) => {
       : req.user.user_id;
 
     const recipientName =
-      typeof req.body.recipient_name === 'string' ? req.body.recipient_name.trim() : '';
+      typeof req.body.recipient_name === 'string'
+        ? req.body.recipient_name.trim()
+        : '';
 
     const originAddress =
-      typeof req.body.origin_address === 'string' ? req.body.origin_address.trim() : '';
+      typeof req.body.origin_address === 'string'
+        ? req.body.origin_address.trim()
+        : '';
 
     const destinationAddress =
       typeof req.body.destination_address === 'string'
@@ -52,13 +56,17 @@ router.post('/shipments', verifyToken, async (req, res) => {
     const weightKg = Math.max(0.1, Number.parseFloat(req.body.weight_kg) || 1);
 
     const dimensionsCm =
-      typeof req.body.dimensions_cm === 'string' ? req.body.dimensions_cm.trim() : '';
+      typeof req.body.dimensions_cm === 'string'
+        ? req.body.dimensions_cm.trim()
+        : '';
 
     const declaredValue = Math.max(0, Number.parseFloat(req.body.declared_value) || 0);
     const estimatedCost = Math.max(0, Number.parseFloat(req.body.estimated_cost) || 0);
 
     const parcelNotes =
-      typeof req.body.parcel_notes === 'string' ? req.body.parcel_notes.trim() : '';
+      typeof req.body.parcel_notes === 'string'
+        ? req.body.parcel_notes.trim()
+        : '';
 
     if (!recipientName || !destinationAddress) {
       return res.status(400).json({
@@ -102,6 +110,34 @@ router.post('/shipments', verifyToken, async (req, res) => {
     ];
 
     const newShipment = await db.query(query, values);
+    const shipment = newShipment.rows[0];
+
+    // Publish shipment creation notification
+    try {
+      const senderResult = await db.query(
+        'SELECT email, name FROM users WHERE user_id = $1',
+        [senderId]
+      );
+
+      const sender = senderResult.rows[0];
+
+      if (sender?.email) {
+        await publishScanEvent({
+          event_type: 'shipment_created',
+          shipment_id: shipment.shipment_id,
+          tracking_number: shipment.tracking_number,
+          scan_status: 'shipment_created',
+          recipient_email: sender.email,
+          recipient_name: sender.name,
+          destination_address: shipment.destination_address,
+        });
+      }
+    } catch (streamError) {
+      console.error(
+        '[Shipment] Failed to publish creation notification:',
+        streamError.message
+      );
+    }
 
     return res.status(201).json({
       message: 'Shipment booked successfully',
@@ -278,10 +314,14 @@ router.post(
       }
 
       const locationHub =
-        typeof req.body.location_hub === 'string' ? req.body.location_hub.trim() : '';
+        typeof req.body.location_hub === 'string'
+          ? req.body.location_hub.trim()
+          : '';
 
       const scanStatus =
-        typeof req.body.scan_status === 'string' ? req.body.scan_status.trim() : '';
+        typeof req.body.scan_status === 'string'
+          ? req.body.scan_status.trim()
+          : '';
 
       const scannedBy = req.user.user_id;
 
@@ -327,16 +367,28 @@ router.post(
         `shipment:tracking:${existingShipment.tracking_number}`
       );
 
+      // Publish scan event with sender details for email notifications
       try {
         const createdScan = newScan.rows[0];
 
+        const senderResult = await db.query(
+          'SELECT email, name FROM users WHERE user_id = $1',
+          [existingShipment.sender_id]
+        );
+
+        const sender = senderResult.rows[0];
+
         await publishScanEvent({
+          event_type: 'scan',
           scan_id: createdScan.event_id,
           shipment_id: shipmentId,
           tracking_number: existingShipment.tracking_number,
           location_hub: locationHub,
           scan_status: scanStatus,
           scanned_by: scannedBy,
+          recipient_email: sender?.email || '',
+          recipient_name: sender?.name || '',
+          destination_address: existingShipment.destination_address,
           occurred_at: createdScan.timestamp
             ? new Date(createdScan.timestamp).toISOString()
             : new Date().toISOString(),
