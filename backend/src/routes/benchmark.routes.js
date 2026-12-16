@@ -115,7 +115,7 @@ module.exports = function (redisClient) {
         verification: {
           expected_events: 1100,
           stored_events: totalStored,
-          successful: totalStored === 1200,
+          successful: totalStored === 1100,
         },
       });
     } catch (err) {
