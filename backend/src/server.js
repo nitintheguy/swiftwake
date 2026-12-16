@@ -18,7 +18,8 @@ app.use('/api', shipmentRoutes);
 
 const authRoutes = require('./routes/auth');
 app.use('/api/auth', authRoutes);
-
+const benchmarkRoutes = require('./routes/benchmark.routes')(redisClient);
+app.use('/api/benchmark', benchmarkRoutes);
 app.get('/api/health', async (req, res) => {
   try {
     const result = await db.query('SELECT NOW()');
